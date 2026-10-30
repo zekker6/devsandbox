@@ -18,6 +18,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- Added an explicit, experimental macOS Seatbelt backend to run native host tools without Docker or a VM. It supports private Unix sockets, read-only Git in existing linked worktrees and nested repositories, shared read-only tool installations, and native session listing. See [Seatbelt setup and limitations](docs/getting-started/seatbelt.md).
 - Secrets can now come from a host command, so you can keep them in fnox, 1Password, `pass` or your own script instead of an environment variable or a file. Set `command` in your global config for proxy credentials, redaction rules, OTLP log headers and `[sandbox.environment]`. It runs once at launch, and a failed command stops the launch. See [Values from a Command](docs/configuration.md#values-from-a-command).
 - `devsandbox proxy monitor --json` lets your own tool show and answer ask-mode requests. It writes each request and its result to stdout as one JSON line and reads decisions from stdin. It serves the sessions of all projects, and `--project` limits it to the current one. See [Integrations](docs/proxy.md#integrations).
 - `devsandbox proxy monitor --json --observe` reports ask-mode requests and their results but cannot answer them, so you can send a notification or set a label in your terminal when a session waits for you. See [Integrations](docs/proxy.md#integrations).
@@ -32,6 +33,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Read-only Git now strips embedded credentials from quoted and continued remote URLs, including URLs on the same line as a section header. See [Safe Git configuration](docs/configuration.md#what-the-safe-copy-carries).
+- Generated Starship, tmux and Powerlevel10k configuration now reaches the correct sandbox home on Docker and krun instead of being mounted where the tools never read it. See [Prompt tools](docs/tools.md#prompt-tools).
 - Other users on the same host could enter a sandbox's directory in `~/.local/share/devsandbox/` and read the files there that have open permissions, for example files in the sandbox home. A sandbox directory and its lock files are now accessible only to you. The next launch corrects the directory of an existing sandbox. See [Data Locations](docs/sandboxing.md#data-locations).
 - Variables from `env_passthrough` appeared with their values on the bwrap, docker or podman command line, where other users on the host could read them with `ps`. The values are now kept off the command line. See [Sandbox Environment Variables](docs/configuration.md#sandbox-environment-variables).
 - On krun in proxy mode, code in another session of the same project could make the guest start its workload before the egress rules were applied, or make krun launches fail. The file that tells the guest to start is now in a directory that no sandbox can write.

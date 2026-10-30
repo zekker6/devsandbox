@@ -3,6 +3,7 @@ package tools
 import (
 	"bufio"
 	"errors"
+	"io"
 	"net/url"
 	"os"
 	"os/exec"
@@ -894,24 +895,52 @@ func generateSafeRepoConfig(src, dst string) error {
 	}
 	defer func() { _ = file.Close() }()
 
+	data, err := SanitizeRepoConfig(file, false)
+	if err != nil {
+		return err
+	}
+	return fsutil.WriteFileAtomicIfChanged(dst, data, 0o644)
+}
+
+// SanitizeRepoConfig returns a repo config sanitized by the rules that
+// generateSafeRepoConfig documents. dropIncludes also removes include/includeIf
+// sections, for backends which cannot overlay every included file with
+// sanitized bytes. It never resolves includes or runs Git. Callers must open
+// and validate their own source files.
+func SanitizeRepoConfig(reader io.Reader, dropIncludes bool) ([]byte, error) {
 	var out strings.Builder
-	scanner := bufio.NewScanner(file)
+	scanner := bufio.NewScanner(reader)
 
 	section := ""
-	dropping := false // in a dropped value that a trailing backslash continues
+	dropSection := false
+	firstLine := true
 
 	for scanner.Scan() {
 		line := scanner.Text()
-
-		if dropping {
-			dropping = continuesOnNextLine(line)
-			continue
+		if firstLine {
+			line = strings.TrimPrefix(line, "\ufeff")
+			firstLine = false
+		}
+		// A continued value is one logical line. In particular, a URL split
+		// before its userinfo must not leave the credential in the output.
+		// kept holds the lines as written, for an entry that needs no change.
+		kept := line
+		for repoConfigContinues(line) {
+			if !scanner.Scan() {
+				return nil, errors.New("unterminated Git config continuation")
+			}
+			kept += "\n" + scanner.Text()
+			line = strings.TrimSuffix(line, "\\") + scanner.Text()
 		}
 
 		if strings.HasPrefix(strings.TrimSpace(line), "[") {
-			header, rest := splitConfigHeader(line)
+			header, rest, ok := splitConfigHeader(line)
+			if !ok {
+				return nil, errors.New("unterminated Git config section")
+			}
 			section = configSectionName(strings.TrimSpace(header))
-			if section != "credential" {
+			dropSection = section == "credential" || dropIncludes && (section == "include" || section == "includeif")
+			if !dropSection {
 				out.WriteString(stripHeaderCredentials(header))
 				out.WriteByte('\n')
 			}
@@ -919,36 +948,35 @@ func generateSafeRepoConfig(src, dst string) error {
 			if strings.TrimSpace(rest) == "" {
 				continue
 			}
-			line = rest
+			line, kept = rest, rest
 		}
 
-		if section == "credential" {
+		if dropSection {
 			continue // drop section body
 		}
 
 		if key, value, ok := splitConfigKV(strings.TrimSpace(line)); ok {
 			lk := strings.ToLower(key)
 			if secretConfigKeys[lk] || (section == "imap" && lk == "pass") {
-				dropping = continuesOnNextLine(line)
 				continue
 			}
 			if urlConfigKeys[lk] {
 				if stripped := stripValueCredentials(value); stripped != value {
 					indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
-					line = indent + key + " = " + stripped
+					kept = indent + key + " = " + stripped
 				}
 			}
 		}
 
-		out.WriteString(line)
+		out.WriteString(kept)
 		out.WriteByte('\n')
 	}
 
 	if err := scanner.Err(); err != nil {
-		return err
+		return nil, err
 	}
 
-	return fsutil.WriteFileAtomicIfChanged(dst, []byte(out.String()), 0o644)
+	return []byte(out.String()), nil
 }
 
 // urlConfigKeys are the keys, in any section, whose value is a URL that can
@@ -962,8 +990,9 @@ var secretConfigKeys = map[string]bool{"extraheader": true, "smtppass": true}
 
 // configSectionName returns the lowercased section name of a header line:
 // "remote" for `[remote "origin"]`, "http" for `[http "https://host/"]`.
+// Space after the bracket is skipped, so `[ credential ]` is still dropped.
 func configSectionName(header string) string {
-	name := strings.TrimPrefix(header, "[")
+	name := strings.TrimLeft(strings.TrimPrefix(header, "["), " \t")
 	if i := strings.IndexAny(name, " \t\".]"); i >= 0 {
 		name = name[:i]
 	}
@@ -972,8 +1001,9 @@ func configSectionName(header string) string {
 
 // splitConfigHeader splits a line that opens a section into the header, up to
 // its closing bracket, and what follows it. A quoted subsection can hold a
-// bracket, as in `[url "https://[::1]/"]`.
-func splitConfigHeader(line string) (header, rest string) {
+// bracket, as in `[url "https://[::1]/"]`. ok is false when the bracket never
+// closes.
+func splitConfigHeader(line string) (header, rest string, ok bool) {
 	quoted := false
 	for i := 0; i < len(line); i++ {
 		switch c := line[i]; {
@@ -982,16 +1012,33 @@ func splitConfigHeader(line string) (header, rest string) {
 		case c == '"':
 			quoted = !quoted
 		case c == ']' && !quoted:
-			return line[:i+1], line[i+1:]
+			return line[:i+1], line[i+1:], true
 		}
 	}
-	return line, ""
+	return line, "", false
 }
 
-// continuesOnNextLine reports whether a config line ends in the single
-// backslash that continues its value on the next line.
-func continuesOnNextLine(line string) bool {
-	return (len(line)-len(strings.TrimRight(line, "\\")))%2 == 1
+// repoConfigContinues reports whether a config line ends in the backslash that
+// continues its value on the next line. A backslash in a comment does not.
+func repoConfigContinues(line string) bool {
+	quoted, escaped := false, false
+	for _, c := range line {
+		if escaped {
+			escaped = false
+			continue
+		}
+		switch c {
+		case '\\':
+			escaped = true
+		case '"':
+			quoted = !quoted
+		case '#', ';':
+			if !quoted {
+				return false
+			}
+		}
+	}
+	return escaped
 }
 
 // stripHeaderCredentials strips userinfo from a URL in a section header's

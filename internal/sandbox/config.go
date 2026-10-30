@@ -47,7 +47,11 @@ type Config struct {
 	Shell       Shell  // Detected shell (fish, bash, zsh)
 	ShellPath   string // Full path to shell binary
 
-	// Isolation backend ("bwrap", "docker", or "krun")
+	// CommandPathPrefix is a backend-owned command directory restored after
+	// shell and mise initialization. It is not a user configuration setting.
+	CommandPathPrefix string
+
+	// Isolation backend ("bwrap", "docker", "krun", or "seatbelt")
 	Isolation IsolationType
 
 	// Proxy settings
@@ -270,17 +274,6 @@ func (c *Config) EnsureSandboxDirs() error {
 	if err := os.Chmod(c.SandboxRoot, 0o700); err != nil {
 		return fmt.Errorf("restrict sandbox root: %w", err)
 	}
-	if err := os.MkdirAll(c.SandboxHome, 0o755); err != nil {
-		return err
-	}
-	// The home is writable from inside the sandbox, so a path below it may be
-	// a symlink the last session planted. os.Root refuses one that leaves the
-	// home; os.MkdirAll would create the directories in its target.
-	home, err := os.OpenRoot(c.SandboxHome)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = home.Close() }()
 
 	dirs := []string{
 		".config",
@@ -292,9 +285,27 @@ func (c *Config) EnsureSandboxDirs() error {
 		"go", // GOPATH (isolated)
 	}
 
-	for _, dir := range dirs {
-		if err := home.MkdirAll(dir, 0o755); err != nil {
-			return fmt.Errorf("create %s: %w", filepath.Join(c.SandboxHome, dir), err)
+	if c.Isolation == IsolationSeatbelt {
+		if err := c.ensureNativeHomeDirs(dirs); err != nil {
+			return err
+		}
+	} else {
+		if err := os.MkdirAll(c.SandboxHome, 0o755); err != nil {
+			return err
+		}
+		// The home is writable from inside the sandbox, so a path below it may be
+		// a symlink the last session planted. os.Root refuses one that leaves the
+		// home; os.MkdirAll would create the directories in its target.
+		home, err := os.OpenRoot(c.SandboxHome)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = home.Close() }()
+
+		for _, dir := range dirs {
+			if err := home.MkdirAll(dir, 0o755); err != nil {
+				return fmt.Errorf("create %s: %w", filepath.Join(c.SandboxHome, dir), err)
+			}
 		}
 	}
 

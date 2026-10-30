@@ -317,6 +317,8 @@ const (
 	// IsolationKrun runs the sandbox image inside a libkrun microVM
 	// (podman + --runtime krun) for hardware-level isolation.
 	IsolationKrun IsolationBackend = "krun"
+	// IsolationSeatbelt uses Seatbelt for isolation (macOS only).
+	IsolationSeatbelt IsolationBackend = "seatbelt"
 )
 
 // DockerConfig contains Docker-specific sandbox settings.
@@ -1028,10 +1030,10 @@ func (c *Config) Validate() error {
 	// Validate isolation backend
 	if c.Sandbox.Isolation != "" {
 		switch c.Sandbox.Isolation {
-		case IsolationAuto, IsolationBwrap, IsolationDocker, IsolationKrun:
+		case IsolationAuto, IsolationBwrap, IsolationDocker, IsolationKrun, IsolationSeatbelt:
 			// valid
 		default:
-			return fmt.Errorf("invalid isolation backend %q: must be one of: auto, bwrap, docker, krun", c.Sandbox.Isolation)
+			return fmt.Errorf("invalid isolation backend %q: must be one of: auto, bwrap, docker, krun, seatbelt", c.Sandbox.Isolation)
 		}
 	}
 
