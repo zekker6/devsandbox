@@ -33,6 +33,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Fixed Seatbelt's `signal: abort trap` preflight failure when the macOS loader could not read the root directory. The fix permits root-directory reads without granting recursive host-file access. See [Seatbelt filesystem access](docs/getting-started/seatbelt.md#files-and-private-home).
 - Read-only Git now strips embedded credentials from quoted and continued remote URLs, including URLs on the same line as a section header. See [Safe Git configuration](docs/configuration.md#what-the-safe-copy-carries).
 - Generated Starship, tmux and Powerlevel10k configuration now reaches the correct sandbox home on Docker and krun instead of being mounted where the tools never read it. See [Prompt tools](docs/tools.md#prompt-tools).
 - Other users on the same host could enter a sandbox's directory in `~/.local/share/devsandbox/` and read the files there that have open permissions, for example files in the sandbox home. A sandbox directory and its lock files are now accessible only to you. The next launch corrects the directory of an existing sandbox. See [Data Locations](docs/sandboxing.md#data-locations).
