@@ -70,7 +70,7 @@ devsandbox --info
 
 devsandbox sandboxes the current working directory - `cd` into your project first, then run `devsandbox`. Everything after `devsandbox` is passed to the sandboxed command. `--dangerously-skip-permissions` is a Claude Code flag that skips permission prompts - safe inside the sandbox because devsandbox provides the security boundary.
 
-**Works with:** Claude Code, Codex CLI, GitHub Copilot, Pi, OpenCode, aider, and any other CLI-based development tool. The first five also get [shell wrappers](docs/tools.md#shell-wrappers-run-agents-sandboxed-by-default) and session persistence across sandbox restarts. [Pi](docs/tools.md#pi-coding-agent) is preinstalled in the default Docker image.
+**Works with:** Claude Code, Codex CLI, GitHub Copilot, Pi, OpenCode, Antigravity CLI, aider, and any other CLI-based development tool. The first six also get [shell wrappers](docs/tools.md#shell-wrappers-run-agents-sandboxed-by-default) and session persistence across sandbox restarts. [Pi](docs/tools.md#pi-coding-agent) is preinstalled in the default Docker image.
 
 **Sandbox agents by default (optional):** typing `devsandbox` first is easy to forget. Shell wrappers make `claude`, `codex` and the other supported agents run through devsandbox in every new shell. Add the line for your shell to its startup file:
 
@@ -174,7 +174,7 @@ Everything is configurable. See [Configuration](docs/configuration.md) for detai
 - **Resource limits** - optional memory, CPU and process caps that apply to every backend ([`[sandbox.resources]`](docs/configuration.md#resource-limits)); a limit that cannot be enforced aborts the launch instead of running unlimited
 - **Shell wrappers** - opt-in shell functions so `claude` means `devsandbox claude`, and commands you list in [`[shell_wrappers]`](docs/configuration.md#shell-wrappers), such as `npm`, run sandboxed too; `<name>-no-ds` and `command <name>` are the escape hatches, and `--agents` wraps only the agents you name ([details](docs/tools.md#shell-wrappers-run-agents-sandboxed-by-default))
 - **herdr agent session restore** - a sandboxed agent reports its native session through the filtered herdr proxy, and a restored pane resumes it back inside the sandbox ([details](docs/tools.md#agent-session-capture-and-restore))
-- **Agent sessions survive the sandbox** - `claude`, `codex`, `copilot`, `pi` and `opencode` keep their native session stores on the host, so `--resume` / `--continue` finds conversations started in an earlier run ([details](docs/tools.md#ai-coding-assistants))
+- **Agent sessions survive the sandbox** - `claude`, `codex`, `copilot`, `pi`, `opencode` and `agy` keep their native session stores on the host, so `--resume` / `--continue` finds conversations started in an earlier run ([details](docs/tools.md#ai-coding-assistants))
 - **Dev tool integrations** - `rtk` keeps its filters and tracking database ([details](docs/tools.md#rtk-cli-proxy)), `revdiff` opens review overlays in kitty or herdr, and the Docker socket is proxied read-only
 - **Git modes** - readonly (default), readwrite (with SSH/GPG), or disabled
 - **Desktop notifications** - sandboxed apps can send notifications to the host via XDG Desktop Portal (Linux)

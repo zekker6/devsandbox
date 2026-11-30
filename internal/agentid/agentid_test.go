@@ -7,7 +7,7 @@ import (
 
 func TestKnownAgents(t *testing.T) {
 	got := KnownAgents()
-	want := []string{"claude", "pi", "codex", "opencode", "copilot"}
+	want := []string{"claude", "pi", "codex", "opencode", "copilot", "agy"}
 	if !slices.Equal(got, want) {
 		t.Fatalf("KnownAgents() = %v, want %v", got, want)
 	}
@@ -51,6 +51,10 @@ func TestCanonicalAgent(t *testing.T) {
 		{"copilot bare name", []string{"copilot"}, "copilot"},
 		{"copilot absolute path", []string{"/usr/local/bin/copilot", "--resume"}, "copilot"},
 		{"copilot no-ds companion", []string{"copilot-no-ds"}, ""},
+		{"agy bare name", []string{"agy"}, "agy"},
+		{"agy absolute path", []string{"/home/user/.local/bin/agy", "-c"}, "agy"},
+		{"agy substring prefix", []string{"agyx"}, ""},
+		{"agy no-ds companion", []string{"agy-no-ds"}, ""},
 		{"directory-like argv0", []string{"/usr/local/bin/"}, ""},
 	}
 
@@ -107,6 +111,13 @@ func TestIsResumeInvocation(t *testing.T) {
 		{"copilot continue", "copilot", []string{"--continue"}, true},
 		{"copilot session-id not a resume verb", "copilot", []string{"--session-id", "abc"}, false},
 		{"copilot no args", "copilot", nil, false},
+		{"agy continue", "agy", []string{"--continue"}, true},
+		{"agy short continue", "agy", []string{"-c"}, true},
+		{"agy conversation id", "agy", []string{"--conversation", "abc"}, true},
+		{"agy resume equals", "agy", []string{"--resume=abc"}, true},
+		{"agy short resume", "agy", []string{"-r", "abc"}, true},
+		{"agy after double dash", "agy", []string{"--", "-c"}, false},
+		{"agy print prompt", "agy", []string{"--print", "fix the build"}, false},
 		{"unknown agent", "aider", []string{"--session", "abc"}, false},
 		{"empty agent", "", []string{"--resume", "abc"}, false},
 	}

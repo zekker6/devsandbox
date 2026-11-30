@@ -28,6 +28,7 @@ This creates `~/.config/devsandbox/config.toml` with documented defaults.
 | `[sandbox.mounts.rules]` | `pattern`, `mode` | [Custom Mounts](#custom-mounts) |
 | `[overlay]` | `default` | [Overlay Settings](#overlay-settings) |
 | `[port_forwarding]` | `enabled`, `auto_detect`, `rules` | [Port Forwarding](#port-forwarding) |
+| `[tools.agy]` | `mount_mode`, `gemini_dir` | [Google Antigravity CLI](tools.md#google-antigravity-cli) |
 | `[tools.git]` | `mode`, `mount_mode` | [Tool Settings](#tool-specific-configuration) |
 | `[tools.mise]` | `mount_mode`, `ignore_global_config` | [Tool Settings](#tool-specific-configuration) |
 | `[tools.docker]` | `enabled`, `socket` | [Tool Settings](#tool-specific-configuration) |

@@ -6,6 +6,8 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- **The Google Antigravity CLI (`agy`) now works sandboxed.** You log in once per project, and the login and conversations survive later sessions, so `agy -c` / `agy --resume <id>` find conversations from an earlier run. The sandbox cannot change the host's agy directory, keyring, or the MCP servers and hooks the Antigravity IDE loads. `agy` is also wrapped by `devsandbox shell-wrappers activate`. Because agy cannot move its configuration directory itself, `[tools.agy] gemini_dir` mounts another host directory at `~/.gemini`, so a project can run agy on a separate profile such as a work account. See [Google Antigravity CLI](docs/tools.md#google-antigravity-cli).
+
 - Documented how to run rootless podman inside a bwrap sandbox, so a database or cache for tests can run next to the code under the same network rules. It is a manual recipe with known limits (one uid per container, no `-p`). See [Containers inside the sandbox](docs/containers.md).
 - The `devsandbox-triage` plugin now recognizes podman's cgroup and sysfs errors inside a sandbox and points the agent at that recipe.
 

@@ -168,7 +168,7 @@ devsandbox completion fish > ~/.config/fish/completions/devsandbox.fish
 
 ## Useful Aliases
 
-For the supported agents (`claude`, `pi`, `codex`, `opencode`, `copilot`), prefer `devsandbox shell-wrappers activate` over a hand-written alias: it passes arguments through untouched, provides `<agent>-no-ds` and `command <agent>` escape hatches, and does not recurse inside the sandbox. For `claude`, `pi`, and `codex` it is also what herdr's session restore hooks into. See [Tools: Shell wrappers](tools.md#shell-wrappers-run-agents-sandboxed-by-default). The same activation wraps any command listed in [`[shell_wrappers] commands`](configuration.md#shell-wrappers), which replaces the `snpm`-style aliases below with the plain command name (see [Node.js Project](#nodejs-project)). The aliases remain useful for flag presets such as `--proxy`.
+For the supported agents (`claude`, `pi`, `codex`, `opencode`, `copilot`, `agy`), prefer `devsandbox shell-wrappers activate` over a hand-written alias: it passes arguments through untouched, provides `<agent>-no-ds` and `command <agent>` escape hatches, and does not recurse inside the sandbox. For `claude`, `pi`, and `codex` it is also what herdr's session restore hooks into. See [Tools: Shell wrappers](tools.md#shell-wrappers-run-agents-sandboxed-by-default). The same activation wraps any command listed in [`[shell_wrappers] commands`](configuration.md#shell-wrappers), which replaces the `snpm`-style aliases below with the plain command name (see [Node.js Project](#nodejs-project)). The aliases remain useful for flag presets such as `--proxy`.
 
 Add these to your shell configuration:
 

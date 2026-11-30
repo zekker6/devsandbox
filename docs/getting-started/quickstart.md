@@ -34,7 +34,7 @@ This prints the sandbox configuration: which directories are mounted read-only, 
 
 ## 4. Sandbox agents by default (optional)
 
-Typing `devsandbox` first is easy to forget. Shell wrappers make `claude` run as `devsandbox claude` in every new shell. They cover `claude`, `pi`, `codex`, `opencode` and `copilot`, whichever are installed. Add the line for your shell to its startup file:
+Typing `devsandbox` first is easy to forget. Shell wrappers make `claude` run as `devsandbox claude` in every new shell. They cover `claude`, `pi`, `codex`, `opencode`, `copilot` and `agy`, whichever are installed. Add the line for your shell to its startup file:
 
 ```bash
 # fish: ~/.config/fish/config.fish

@@ -27,6 +27,7 @@ Example output:
 ┌───────────────┬───────────┬───────────────────────────────────────────────┐
 │     NAME      │  STATUS   │                  DESCRIPTION                  │
 ├───────────────┼───────────┼───────────────────────────────────────────────┤
+│ agy           │ available │ Google Antigravity CLI assistant              │
 │ claude        │ available │ Claude Code AI assistant                      │
 │ copilot       │ available │ GitHub Copilot integration                    │
 │ git           │ available │ Git configuration (safe mode, no credentials) │
@@ -339,7 +340,7 @@ claude-no-ds          # escape hatch: the real binary, unsandboxed
 command claude        # escape hatch: the real binary, unsandboxed
 ```
 
-The wrappable agents are `claude`, `pi`, `codex`, `opencode`, and `copilot` (the standalone GitHub Copilot CLI). Only the ones actually installed on your host are wrapped. Because the snippet is regenerated at every shell start, a newly installed agent, or an upgrade that moved devsandbox into a new directory, is picked up by the next shell with nothing to re-run. Configured commands are a snapshot of the directory activation ran in instead; see [Wrapping other commands](#wrapping-other-commands). With none of them on the host the output opens with a comment saying so, followed by the cleanup that removes an earlier activation's wrappers. It is still valid shell, so your startup file keeps working.
+The wrappable agents are `claude`, `pi`, `codex`, `opencode`, `copilot` (the standalone GitHub Copilot CLI), and `agy` (the Google Antigravity CLI). Only the ones actually installed on your host are wrapped. Because the snippet is regenerated at every shell start, a newly installed agent, or an upgrade that moved devsandbox into a new directory, is picked up by the next shell with nothing to re-run. Configured commands are a snapshot of the directory activation ran in instead; see [Wrapping other commands](#wrapping-other-commands). With none of them on the host the output opens with a comment saying so, followed by the cleanup that removes an earlier activation's wrappers. It is still valid shell, so your startup file keeps working.
 
 **Wrapping only some of them.** `--agents` narrows the set, so the agents you leave out keep running unsandboxed as usual:
 
@@ -351,7 +352,7 @@ The wrappable agents are `claude`, `pi`, `codex`, `opencode`, and `copilot` (the
 
 Values are comma-separated, given by repeating the flag, or both: `--agents claude,codex` and `--agents claude --agents codex` select the same pair. Omitting the flag wraps every supported agent, which is what the lines further up do.
 
-Names are checked strictly. An unsupported name, or an explicitly empty `--agents ''`, exits non-zero listing the supported agents and writes nothing to stdout - so a startup file never evaluates half a snippet. Duplicates collapse to one wrapper, and the order you type the names in does not matter: definitions are emitted in the fixed order `claude`, `pi`, `codex`, `opencode`, `copilot`. Selecting an agent you have not installed is not an error - it is simply not wrapped, and the next shell picks it up once you install it; select only agents you do not have and the output is that same no-wrapper comment, naming just your selection and still valid shell.
+Names are checked strictly. An unsupported name, or an explicitly empty `--agents ''`, exits non-zero listing the supported agents and writes nothing to stdout - so a startup file never evaluates half a snippet. Duplicates collapse to one wrapper, and the order you type the names in does not matter: definitions are emitted in the fixed order `claude`, `pi`, `codex`, `opencode`, `copilot`, `agy`. Selecting an agent you have not installed is not an error - it is simply not wrapped, and the next shell picks it up once you install it; select only agents you do not have and the output is that same no-wrapper comment, naming just your selection and still valid shell.
 
 If you use [herdr's agent session restore](#agent-session-capture-and-restore), keep `claude`, `pi` and `codex` in the selection. Restore works by herdr typing that agent's own resume command into the pane shell for the wrapper to intercept, so an agent you leave out has its resume run against the host agent instead - it starts fresh rather than reopening the sandboxed session.
 
@@ -525,6 +526,43 @@ Two products share the name, and devsandbox mounts both:
 
 - The **standalone Copilot CLI** (`npm install -g @github/copilot`, invoked as `copilot`) keeps its config, MCP servers, sessions and auth under `~/.copilot`. That directory is mounted read-write and **persistent**, so a sandboxed `copilot` runs authenticated and `copilot --resume` / `--continue` finds sessions from an earlier run. It is one of the agents the [shell wrappers](#shell-wrappers-run-agents-sandboxed-by-default) wrap.
 - The older **`gh copilot` extension** uses `~/.config/github-copilot` and `~/.cache/github-copilot`, mounted as config and cache. It also works inside editors (Neovim, VS Code) running in the sandbox.
+
+### Google Antigravity CLI
+
+The [Antigravity CLI](https://antigravity.google/docs/cli/) (`agy`) is supported:
+
+```bash
+devsandbox agy
+```
+
+Install it on the host with `curl -fsSL https://antigravity.google/cli/install.sh | bash`. Its directories are mounted like this:
+
+```
+~/.gemini/antigravity-cli                → Sandbox (persistent: OAuth token, settings, conversations)
+~/.gemini/config                         → Sandbox (protected: MCP servers, hooks, plugins)
+~/.gemini/GEMINI.md, AGENTS.md, skills/  → Sandbox (protected)
+```
+
+- **Log in once per project.** On a desktop host, agy keeps its OAuth token in the keyring over D-Bus, which the sandbox cannot reach, so the first `devsandbox agy` in a project asks you to log in. Inside the sandbox agy writes the token to `~/.gemini/antigravity-cli/antigravity-oauth-token` instead. That directory is a persistent overlay, so the login survives later sandbox sessions of the same project. Writes stay in the sandbox and never reach the host directory or keyring. The keyring is not forwarded, because the D-Bus proxy cannot limit access to one item.
+- **Resume.** Conversations and the map behind `agy -c` persist, so `agy -c` / `--continue` and `agy --resume <id>` find conversations from an earlier run. herdr cannot restore agy sessions.
+- **The Antigravity IDE directory `~/.gemini/antigravity` is not mounted.** It holds the IDE's conversations and the MCP OAuth tokens, so MCP servers that use OAuth are not authenticated inside the sandbox. `~/.gemini/config` is shared with the IDE, so it is mounted with tmpoverlay: the sandbox cannot add an MCP server or hook that the host IDE then loads.
+- **Self-update is disabled** with `AGY_CLI_DISABLE_AUTO_UPDATE=true`. Update agy on the host with `agy update`.
+- agy has its own terminal sandbox, which needs unprivileged user namespaces. Where it cannot start, agy runs commands without it and asks for approval. devsandbox stays the isolation boundary in both cases.
+
+`agy` is one of the agents the [shell wrappers](#shell-wrappers-run-agents-sandboxed-by-default) wrap.
+
+#### Use a separate profile
+
+agy has no environment variable that moves its configuration directory. To give a sandbox a different profile, for example a work account, name a host directory with `gemini_dir`. devsandbox then mounts that directory at `~/.gemini` inside the sandbox, with the same overlay modes as above:
+
+```toml
+[tools.agy]
+gemini_dir = "~/my-work-profile/.config/gemini"
+```
+
+- The value must be an absolute path or start with `~/`, and the directory must exist. If it cannot be used, devsandbox mounts **nothing** at `~/.gemini` and shows a warning at launch. It never falls back to your own `~/.gemini`, so a work sandbox cannot silently run on your personal account.
+- Set it in a project's `.devsandbox.toml` to give only that project the profile, or in the global config to use it everywhere.
+- The persistent overlay belongs to `~/.gemini/antigravity-cli` in the sandbox, not to the host directory behind it. If you change `gemini_dir` for a project that already ran agy, that project's sandbox keeps the login and settings it saved earlier. To start clean on the new profile, run `devsandbox --rm true` once in the project while no other session of it is running. This removes all of that project's sandbox state, not only agy's.
 
 ### Other AI Tools
 

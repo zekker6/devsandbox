@@ -35,7 +35,7 @@ type agent struct {
 // resumeFlag/resumeSubcommand hold the resume shape herdr v0.7.4 compiles in
 // (read out of `herdr::agent_resume::plan`: source "herdr:codex" builds the argv
 // ["codex", "resume", <id>], where the others build ["<agent>", "<flag>", <id>]).
-// herdr knows only claude/pi/codex, so opencode and copilot carry no herdr
+// herdr knows only claude/pi/codex, so opencode, copilot and agy carry no herdr
 // resume flag; their resume verbs live in resumeAliases, which the worktree
 // guard consults for the resumes a user types by hand.
 var agents = []agent{
@@ -46,6 +46,8 @@ var agents = []agent{
 	{name: "codex", resumeSubcommand: "resume"},
 	{name: "opencode", resumeAliases: []string{"--continue", "-c", "--session", "-s"}},
 	{name: "copilot", resumeAliases: []string{"--resume", "-r", "--continue"}},
+	// agy 1.5.16+ takes -r/--resume as aliases of --conversation <id>.
+	{name: "agy", resumeAliases: []string{"--continue", "-c", "--conversation", "--resume", "-r"}},
 }
 
 // KnownAgents returns every agent this build recognizes, in a stable order.
