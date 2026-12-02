@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.23.3...HEAD)
+## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.24.0...HEAD)
+
+## [v0.24.0](https://github.com/zekker6/devsandbox/releases/tag/v0.24.0) - 2026-12-02
 
 ### Added
 
