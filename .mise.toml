@@ -1,6 +1,6 @@
 [tools]
 go = "1.27.4"
-task = "3.54.0"
+task = "3.55.0"
 golangci-lint = "2.15.0"
 goreleaser = "2.20.3"
 pre-commit = "4.7.0"
