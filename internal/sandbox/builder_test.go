@@ -153,6 +153,76 @@ func TestBuilder_AddBaseArgs(t *testing.T) {
 	}
 }
 
+func TestBuilder_NixOSSystemBindings(t *testing.T) {
+	const profile = "/run/current-system/sw"
+	const store = "/nix/store"
+
+	for _, tc := range []struct {
+		name  string
+		nixOS bool
+	}{
+		{name: "NixOS", nixOS: true},
+		{name: "other Linux"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			home := t.TempDir()
+			b := NewBuilder(&Config{HomeDir: home, SandboxHome: home, Shell: ShellFish, ShellPath: profile + "/bin/fish"})
+			b.addSystemBindings(func(path string) (os.FileInfo, error) {
+				if tc.nixOS && path == profile {
+					return os.Stat(home)
+				}
+				return nil, os.ErrNotExist
+			}).AddEnvironment()
+			if err := b.Err(); err != nil {
+				t.Fatal(err)
+			}
+
+			for _, path := range []string{profile, store} {
+				i := slices.IndexFunc(b.mounts, func(m mountInfo) bool { return m.dest == path })
+				if (i >= 0) != tc.nixOS {
+					t.Errorf("mount of %s present = %t, want %t", path, i >= 0, tc.nixOS)
+				} else if i >= 0 && (b.mounts[i].source != path || !b.mounts[i].readOnly) {
+					t.Errorf("mount of %s is not a read-only bind at the same path: %+v", path, b.mounts[i])
+				}
+			}
+			for _, path := range []string{"/run", "/run/current-system", "/run/wrappers", "/nix"} {
+				if slices.ContainsFunc(b.mounts, func(m mountInfo) bool { return m.dest == path }) {
+					t.Errorf("unexpected mount of %s", path)
+				}
+			}
+
+			wantPath := home + "/.local/share/mise/shims:" + home + "/.local/bin:"
+			if tc.nixOS {
+				wantPath += profile + "/bin:"
+			}
+			wantPath += "/usr/local/bin:/usr/bin:/bin"
+			args := b.Build()
+			i := slices.Index(args, "PATH")
+			if i < 1 || i+1 >= len(args) || args[i-1] != "--setenv" || args[i+1] != wantPath {
+				t.Errorf("missing expected PATH %q in %v", wantPath, args)
+			}
+		})
+	}
+}
+
+func TestBuilder_NixOSSystemBindings_ManualStoreRule(t *testing.T) {
+	b := NewBuilder(&Config{})
+	b.addSystemBindings(func(string) (os.FileInfo, error) { return os.Stat(t.TempDir()) })
+	before := len(b.Build())
+	if got := b.applyMountRule(nixStore, mounts.Rule{Pattern: nixStore, Mode: mounts.ModeReadOnly}); got != mountApplied {
+		t.Errorf("read-only store rule outcome = %v, want applied", got)
+	}
+	if got := b.applyMountRule(nixStore, mounts.Rule{Pattern: nixStore, Mode: mounts.ModeReadWrite}); got != mountSkipped {
+		t.Errorf("writable store rule outcome = %v, want skipped", got)
+	}
+	if err := b.Err(); err == nil || !strings.Contains(err.Error(), nixStore) {
+		t.Errorf("expected error naming %s, got %v", nixStore, err)
+	}
+	if len(b.Build()) != before {
+		t.Error("custom rules added a second store mount")
+	}
+}
+
 // TestAddCABindings_SymlinkedPathBindsResolvedTarget pins the fix for hosts
 // where a CA directory is a symlink - Fedora has /etc/ssl/certs ->
 // /etc/pki/tls/certs. bubblewrap refuses to mount over a symlink destination

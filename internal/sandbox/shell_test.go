@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"os"
 	"os/exec"
 	"strings"
 	"testing"
@@ -218,6 +219,22 @@ func TestDetectShell(t *testing.T) {
 				t.Errorf("DetectShell() path = %v, want %v", path, tt.expectedPath)
 			}
 		})
+	}
+}
+
+func TestDetectShell_NixOSFallback(t *testing.T) {
+	profile := t.TempDir()
+	stat := func(path string) (os.FileInfo, error) {
+		if path != "/run/current-system/sw" {
+			t.Fatalf("stat path = %q, want the NixOS system profile", path)
+		}
+		return os.Stat(profile)
+	}
+	for _, shellEnv := range []string{"", "/bin/sh", "/usr/bin/nu"} {
+		shell, path := detectShell(shellEnv, stat)
+		if shell != ShellBash || path != "/run/current-system/sw/bin/bash" {
+			t.Errorf("NixOS fallback for SHELL=%q = (%s, %q), want Bash in the system profile", shellEnv, shell, path)
+		}
 	}
 }
 

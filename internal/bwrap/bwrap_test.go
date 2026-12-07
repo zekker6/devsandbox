@@ -601,8 +601,8 @@ func TestPastaStartTimeout(t *testing.T) {
 }
 
 // A private argument file changes three things and nothing else: the wrapper
-// gains the prologue that opens it, the file becomes the wrapper's first
-// positional argument, and bwrap gets `--args 3` after its argv so the
+// gains the prologue that opens it, the wrapper gets the file and cleanup
+// program as its first two arguments, and bwrap gets `--args 3` after its argv so the
 // private entries apply last. Without a file the invocation is untouched, so
 // a non-proxy launch never depends on the mechanism.
 func TestPastaCmdline_SecretArgsFile(t *testing.T) {
@@ -624,8 +624,8 @@ func TestPastaCmdline_SecretArgsFile(t *testing.T) {
 	if strings.TrimPrefix(script, secretArgsPrologue) != without[slices.Index(without, "sh")+2] {
 		t.Error("the prologue changed more of the wrapper than its prefix")
 	}
-	if got := with[sh+3 : sh+5]; got[0] != "_" || got[1] != file {
-		t.Errorf("wrapper positional args = %v, want [_ %s]", got, file)
+	if got, want := with[sh+3:sh+6], []string{"_", file, testSecretArgsRM(t)}; !slices.Equal(got, want) {
+		t.Errorf("wrapper positional args = %v, want %v", got, want)
 	}
 	bw := slices.Index(with, "/opt/bwrap")
 	if bw < 0 {
@@ -697,7 +697,7 @@ func TestSecretArgsPrologue_HandsBwrapThePrivateArgs(t *testing.T) {
 	if err != nil {
 		t.Skip("bwrap not on PATH")
 	}
-	if out, err := exec.Command(bwrapPath, "--ro-bind", "/", "/", "--unshare-user", "--", "/bin/true").CombinedOutput(); err != nil {
+	if out, err := exec.Command(bwrapPath, "--ro-bind", "/", "/", "--unshare-user", "--", "/bin/sh", "-c", "true").CombinedOutput(); err != nil {
 		t.Skipf("bwrap cannot create a user namespace here: %v\n%s", err, out)
 	}
 
@@ -709,11 +709,15 @@ func TestSecretArgsPrologue_HandsBwrapThePrivateArgs(t *testing.T) {
 	}
 	defer removeSecretArgsFile(file)
 
+	trPath, err := exec.LookPath("tr")
+	if err != nil {
+		t.Fatal(err)
+	}
 	script := secretArgsPrologue + `exec "$@"`
-	probe := `printf '%s\n' "$HTTP_PROXY"; tr '\0' ' ' < /proc/$PPID/cmdline; echo`
-	cmd := exec.Command("sh", "-c", script, "_", file,
+	probe := `printf '%s\n' "$HTTP_PROXY"; "$1" '\0' ' ' < /proc/$PPID/cmdline; echo`
+	cmd := exec.Command("sh", "-c", script, "_", file, testSecretArgsRM(t),
 		bwrapPath, "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--unshare-all", "--clearenv", "--args", secretArgsFD,
-		"--", "/bin/sh", "-c", probe)
+		"--", "/bin/sh", "-c", probe, "_", trPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("wrapper + bwrap failed: %v\n%s", err, out)
@@ -740,7 +744,7 @@ func TestSecretArgsPrologue_HandsBwrapThePrivateArgs(t *testing.T) {
 // message rather than the shell's, and never reaches bwrap.
 func TestSecretArgsPrologue_RefusesAnUnreadableFile(t *testing.T) {
 	missing := filepath.Join(t.TempDir(), "gone")
-	cmd := exec.Command("sh", "-c", secretArgsPrologue+`echo reached-bwrap; exit 0`, "_", missing, "bwrap")
+	cmd := exec.Command("sh", "-c", secretArgsPrologue+`echo reached-bwrap; exit 0`, "_", missing, testSecretArgsRM(t), "bwrap")
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 1 {

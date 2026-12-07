@@ -10,7 +10,54 @@ import (
 	"testing"
 )
 
+func TestResolveSecretArgsRM(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		path string
+	}{
+		{name: "standard Linux", path: "/bin/rm"},
+		{name: "NixOS", path: "/run/current-system/sw/bin/rm"},
+		{name: "no trusted rm"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := resolveSecretArgsRM(func(path string) (string, error) {
+				if path != "/bin/rm" && path != "/run/current-system/sw/bin/rm" {
+					t.Fatalf("lookup of untrusted rm path %q", path)
+				}
+				if path == tc.path {
+					return path, nil
+				}
+				return "", os.ErrNotExist
+			})
+			if tc.path == "" {
+				if err == nil || !strings.Contains(err.Error(), "private bwrap argument file") {
+					t.Fatalf("want a cleanup dependency error, got %v", err)
+				}
+			} else if err != nil || got != tc.path {
+				t.Fatalf("resolveSecretArgsRM() = (%q, %v), want (%q, nil)", got, err, tc.path)
+			}
+		})
+	}
+}
+
+func testSecretArgsRM(t *testing.T) string {
+	t.Helper()
+	path, err := resolveSecretArgsRM(exec.LookPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
 func TestSecretArgsPrologue_IgnoresPoisonedPATH(t *testing.T) {
+	rmPath := filepath.Join(t.TempDir(), "system rm")
+	if err := os.Symlink(testSecretArgsRM(t), rmPath); err != nil {
+		t.Fatal(err)
+	}
+	catPath, err := exec.LookPath("cat")
+	if err != nil {
+		t.Fatal(err)
+	}
 	t.Setenv("XDG_STATE_HOME", t.TempDir())
 	file, err := writeSecretArgs([]string{"private-value"})
 	if err != nil {
@@ -24,7 +71,7 @@ func TestSecretArgsPrologue_IgnoresPoisonedPATH(t *testing.T) {
 	t.Setenv("PATH", bin)
 	t.Setenv("RM_MARKER", marker)
 
-	cmd := exec.Command("/bin/sh", "-c", secretArgsPrologue+`printf '%s\n' "$1"; /bin/cat <&3`, "_", file, "bwrap")
+	cmd := exec.Command("/bin/sh", "-c", secretArgsPrologue+`printf '%s\n' "$1"; "$2" <&3`, "_", file, rmPath, "bwrap", catPath)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
 		t.Fatalf("prologue failed: %v\n%s", err, out)
@@ -47,7 +94,7 @@ func TestSecretArgsPrologue_AbortsOnRemovalFailure(t *testing.T) {
 	// A directory can be opened for reading on Linux but rm -f cannot unlink it,
 	// giving a deterministic failure even when tests run as root.
 	file := t.TempDir()
-	cmd := exec.Command("/bin/sh", "-c", secretArgsPrologue+`echo reached-bwrap`, "_", file, "bwrap")
+	cmd := exec.Command("/bin/sh", "-c", secretArgsPrologue+`echo reached-bwrap`, "_", file, testSecretArgsRM(t), "bwrap")
 	out, err := cmd.CombinedOutput()
 	var ee *exec.ExitError
 	if !errors.As(err, &ee) || ee.ExitCode() != 1 {

@@ -278,15 +278,26 @@ const secretArgsFD = "3"
 
 // secretArgsPrologue is prepended to the pasta wrapper script when bwrap has
 // private arguments. It opens the file named by the first positional argument
-// on secretArgsFD, unlinks it so nothing outlives the read, and shifts it out
-// so the rest of the wrapper still sees `bwrap ...` as "$@". The read test
+// on secretArgsFD, unlinks it using the absolute rm path in the second
+// argument, and shifts both out so the wrapper sees `bwrap ...` as "$@". The read test
 // fails with its own message: a bare `exec 3<` failure exits with the shell's
 // wording and status, which names neither devsandbox nor the file.
 const secretArgsPrologue = `[ -r "$1" ] || { echo "devsandbox: cannot read the private bwrap argument file $1" >&2; exit 1; }
 exec 3<"$1"
-/bin/rm -f -- "$1" || { echo "devsandbox: cannot remove the private bwrap argument file $1" >&2; exit 1; }
-shift
+"$2" -f -- "$1" || { echo "devsandbox: cannot remove the private bwrap argument file $1" >&2; exit 1; }
+shift 2
 `
+
+func resolveSecretArgsRM(lookup func(string) (string, error)) (string, error) {
+	// Do not look up bare rm in the launcher's PATH, which can include project bins.
+	paths := []string{"/bin/rm", "/run/current-system/sw/bin/rm"}
+	for _, path := range paths {
+		if resolved, err := lookup(path); err == nil {
+			return resolved, nil
+		}
+	}
+	return "", fmt.Errorf("cannot remove the private bwrap argument file: no executable rm at %s", strings.Join(paths, " or "))
+}
 
 // writeSecretArgs writes args NUL-separated - the form bwrap's --args reads -
 // to a fresh 0600 file under the devsandbox state directory and returns its
@@ -471,9 +482,8 @@ func pastaStartTimeout(limits cgroups.Limits) time.Duration {
 
 // pastaCmdline assembles pasta's arguments, excluding argv[0]. A non-empty
 // secretArgsFile is the private argument file written by writeSecretArgs: the
-// wrapper is given secretArgsPrologue and the file as its first positional
-// argument, and bwrap gets `--args 3` after bwrapArgs so the file's entries
-// apply last.
+// wrapper gets secretArgsPrologue, the file, and the absolute rm path.
+// bwrap gets `--args 3` after bwrapArgs so the file's entries apply last.
 func pastaCmdline(bwrapPath string, bwrapArgs []string, secretArgsFile string, shellCmd, portForwardArgs []string, mapHostLoopback bool, lockdown egress.Lockdown, tools egress.Tools) ([]string, error) {
 	// Build pasta command with network isolation:
 	// pasta --config-net [-4] [--map-host-loopback 10.0.2.2] -f -- sh -c '...' _ [argsfile] bwrap [args] [--args 3] -- shell
@@ -545,12 +555,17 @@ func pastaCmdline(bwrapPath string, bwrapArgs []string, secretArgsFile string, s
 
 	args = append(args, "-f") // Foreground mode
 	args = append(args, "--")
+	var rmPath string
 	if secretArgsFile != "" {
+		rmPath, err = resolveSecretArgsRM(exec.LookPath)
+		if err != nil {
+			return nil, err
+		}
 		wrapperScript = secretArgsPrologue + wrapperScript
 	}
 	args = append(args, "sh", "-c", wrapperScript, "_") // Wrapper to capture PID and delete default route
 	if secretArgsFile != "" {
-		args = append(args, secretArgsFile)
+		args = append(args, secretArgsFile, rmPath)
 	}
 	args = append(args, bwrapPath)
 	args = append(args, bwrapArgs...)

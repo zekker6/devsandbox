@@ -342,6 +342,8 @@ Requirements:
 - No system packages required (bwrap and pasta binaries are embedded)
 - Proxy mode only: `iproute2` and `nft` (or `iptables`), with the `nf_tables`/`nf_conntrack` kernel modules loadable - a `--proxy` launch aborts without them
 
+On NixOS, bwrap uses [read-only system mounts](docs/sandboxing.md#nixos) for system packages, including the fallback Bash shell. Proxy mode can use the system profile's `rm`.
+
 ```bash
 # Option 1 (recommended): mise
 mise use -g github:zekker6/devsandbox

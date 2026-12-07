@@ -132,6 +132,19 @@ Bubblewrap creates a new mount namespace with selective bind mounts:
 └── /path/to/project          → Host project directory (read/write)
 ```
 
+#### NixOS
+
+When `/run/current-system/sw` exists as a directory, bwrap mounts it and `/nix/store` read-only at their original paths.
+This lets a shell such as `/run/current-system/sw/bin/fish` find its executable and libraries. devsandbox adds
+`/run/current-system/sw/bin` to the sandbox `PATH` so commands installed in the system profile are also available.
+If `$SHELL` is unset or names a shell other than Bash, Fish, or Zsh, devsandbox uses `/run/current-system/sw/bin/bash`.
+
+In proxy mode, devsandbox uses a host `rm` at `/bin/rm` or `/run/current-system/sw/bin/rm` to remove its private proxy argument file. It does not search `PATH` for `rm`. If neither path has an executable `rm`, or if removal fails, the sandbox does not start.
+
+The sandbox can read files in the Nix store that the launching user can read. Do not put secrets in the store.
+devsandbox does not mount `/run/wrappers` or `/nix/var` as part of this setup. You can remove any manual read-only mount
+rule for `/nix/store`. A rule that requests writable or overlay access to that mount stops the launch.
+
 ### PID Isolation
 
 Processes inside the sandbox:

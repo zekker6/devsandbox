@@ -24,6 +24,7 @@ const (
 	// Leave room for home/.run/<pid> sockets under the default sandbox base.
 	// This is a soft limit: an unusually long base can still exceed sun_path.
 	maxSandboxNameBytes = 24
+	nixOSSystemProfile  = "/run/current-system/sw"
 )
 
 // Shell represents a supported shell type
@@ -175,11 +176,10 @@ func NewConfig(opts *Options) (*Config, error) {
 }
 
 func DetectShell() (Shell, string) {
-	shellEnv := os.Getenv("SHELL")
-	if shellEnv == "" {
-		shellEnv = "/bin/bash" // Default fallback
-	}
+	return detectShell(os.Getenv("SHELL"), os.Stat)
+}
 
+func detectShell(shellEnv string, stat func(string) (os.FileInfo, error)) (Shell, string) {
 	shellName := filepath.Base(shellEnv)
 
 	switch {
@@ -187,13 +187,25 @@ func DetectShell() (Shell, string) {
 		return ShellFish, shellEnv
 	case strings.Contains(shellName, "zsh"):
 		return ShellZsh, shellEnv
-	default:
-		// Default to bash for unknown shells
-		if shellEnv == "" || !strings.Contains(shellName, "bash") {
-			return ShellBash, "/bin/bash"
-		}
+	case strings.Contains(shellName, "bash"):
 		return ShellBash, shellEnv
 	}
+
+	if nixOS, err := hasNixOSSystemProfile(stat); err == nil && nixOS {
+		return ShellBash, nixOSSystemProfile + "/bin/bash"
+	}
+	return ShellBash, "/bin/bash"
+}
+
+func hasNixOSSystemProfile(stat func(string) (os.FileInfo, error)) (bool, error) {
+	info, err := stat(nixOSSystemProfile)
+	if os.IsNotExist(err) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("inspect NixOS system profile %s: %w", nixOSSystemProfile, err)
+	}
+	return info.IsDir(), nil
 }
 
 var nonAlphanumericRe = regexp.MustCompile(`[^a-zA-Z0-9._-]`)

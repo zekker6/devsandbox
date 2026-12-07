@@ -20,6 +20,8 @@ const (
 	initialArgsCapacity = 128
 	// initialMountsCapacity is the initial capacity for mount tracking slice.
 	initialMountsCapacity = 64
+
+	nixStore = "/nix/store"
 )
 
 // getCaller returns the name of the calling function (skipping n frames).
@@ -52,6 +54,7 @@ type Builder struct {
 	cfg            *Config
 	args           []string
 	overlaySrcSeen bool // tracks if OverlaySrc was called before overlay mount
+	nixOS          bool
 	mounts         []mountInfo
 	customMounts   map[string]mounts.Rule
 	err            error // captures errors from build steps (e.g., critical tool setup failures)
@@ -418,7 +421,25 @@ func (b *Builder) AddBaseArgs() *Builder {
 }
 
 func (b *Builder) AddSystemBindings() *Builder {
-	b.ROBind("/usr", "/usr")
+	return b.addSystemBindings(os.Stat)
+}
+
+func (b *Builder) addSystemBindings(stat func(string) (os.FileInfo, error)) *Builder {
+	nixOS, err := hasNixOSSystemProfile(stat)
+	if err != nil {
+		b.err = err
+		return b
+	}
+	b.nixOS = nixOS
+	if b.nixOS {
+		// Profile entries and ELF interpreters point into the store. Mount
+		// them at their host paths without exposing the rest of /run or /nix.
+		b.ROBind(nixStore, nixStore)
+		b.ROBind(nixOSSystemProfile, nixOSSystemProfile)
+		b.ROBindIfExists("/usr", "/usr")
+	} else {
+		b.ROBind("/usr", "/usr")
+	}
 	b.addLibBinding("/lib", "usr/lib")
 	b.addLibBinding("/lib64", "usr/lib64")
 	b.addLibBinding("/bin", "usr/bin")
@@ -923,6 +944,15 @@ func canonicalMountPath(path string) string {
 
 // applyMountRule applies a single custom mount rule to a path.
 func (b *Builder) applyMountRule(path string, rule mounts.Rule) mountRuleOutcome {
+	if b.nixOS && (path == nixStore || path == nixOSSystemProfile) && rule.Mode != mounts.ModeHidden {
+		if rule.Mode == mounts.ModeReadOnly {
+			return mountApplied
+		}
+		if b.err == nil {
+			b.err = fmt.Errorf("custom mount rule %q conflicts with the read-only NixOS system mount at %s", rule.Pattern, path)
+		}
+		return mountSkipped
+	}
 	info, err := os.Stat(path)
 	if err != nil {
 		return mountSkipped // Path doesn't exist
@@ -1186,9 +1216,11 @@ func (b *Builder) AddEnvironment() *Builder {
 	b.SetEnv("TERM", os.Getenv("TERM"))
 	b.SetEnv("LANG", os.Getenv("LANG"))
 
-	path := fmt.Sprintf("%s/.local/share/mise/shims:%s/.local/bin:/usr/local/bin:/usr/bin:/bin",
-		home, home)
-	b.SetEnv("PATH", path)
+	path := fmt.Sprintf("%s/.local/share/mise/shims:%s/.local/bin", home, home)
+	if b.nixOS {
+		path += ":" + nixOSSystemProfile + "/bin"
+	}
+	b.SetEnv("PATH", path+":/usr/local/bin:/usr/bin:/bin")
 
 	// XDG directories
 	b.SetEnv("XDG_CONFIG_HOME", filepath.Join(home, ".config"))
