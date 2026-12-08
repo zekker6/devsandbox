@@ -157,7 +157,7 @@ DX is the headline; isolation is the floor. The defaults are tuned so an agent i
 | Network (default) | Full access |
 | Network (proxy mode) | Isolated and logged; enforcement strength varies by backend (see [per-backend behavior](docs/proxy.md#backend-specific-behavior)) |
 | Outgoing secrets (proxy + redaction) | Blocked or redacted in requests the proxy sees (see [redaction coverage](docs/proxy.md#redaction-coverage)) |
-| Host memory, CPU, process count | Unlimited by default on bwrap and docker; krun defaults to 4g memory and 2 CPUs. Cap them with [`[sandbox.resources]`](docs/configuration.md#resource-limits) |
+| Host memory, CPU, process count | Unlimited by default on bwrap and docker; krun defaults to 4g memory and 2 CPUs. Cap them with [`[sandbox.resources]`](docs/configuration.md#resource-limits), or lower the sandbox's CPU priority with `cpu_weight` (bwrap) |
 
 Everything is configurable. See [Configuration](docs/configuration.md) for details.
 

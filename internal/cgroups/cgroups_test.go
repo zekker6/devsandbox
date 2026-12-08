@@ -30,6 +30,7 @@ func TestLimits_IsZero(t *testing.T) {
 		{name: "pids set", limits: Limits{PIDs: 64}, want: false},
 		{name: "all set", limits: Limits{Memory: "4g", CPUs: "2", PIDs: 64}, want: false},
 		{name: "negative pids", limits: Limits{PIDs: -1}, want: false},
+		{name: "cpu weight set", limits: Limits{CPUWeight: 20}, want: false},
 	}
 
 	for _, tt := range tests {
@@ -59,6 +60,14 @@ func TestLimits_Properties(t *testing.T) {
 		{name: "cpus smallest representable", limits: Limits{CPUs: "0.01"}, want: []string{"CPUQuota=1%"}},
 		{name: "cpus rounds up", limits: Limits{CPUs: "0.006"}, want: []string{"CPUQuota=1%"}},
 		{name: "pids only", limits: Limits{PIDs: 2048}, want: []string{"TasksMax=2048"}},
+		{name: "cpu weight only", limits: Limits{CPUWeight: 20}, want: []string{"CPUWeight=20"}},
+		{name: "cpu weight lower bound", limits: Limits{CPUWeight: 1}, want: []string{"CPUWeight=1"}},
+		{name: "cpu weight upper bound", limits: Limits{CPUWeight: 10000}, want: []string{"CPUWeight=10000"}},
+		{
+			name:   "all four in stable order",
+			limits: Limits{Memory: "4g", CPUs: "2", PIDs: 2048, CPUWeight: 50},
+			want:   []string{"MemoryMax=4G", "CPUQuota=200%", "CPUWeight=50", "TasksMax=2048"},
+		},
 		{
 			name:   "all three in stable order",
 			limits: Limits{Memory: "4g", CPUs: "2", PIDs: 2048},
@@ -106,6 +115,8 @@ func TestLimits_PropertiesErrors(t *testing.T) {
 		{name: "absurd cpus", limits: Limits{CPUs: "1e9"}, wantErr: "invalid cpu limit"},
 		{name: "negative pids", limits: Limits{PIDs: -1}, wantErr: "invalid pids limit"},
 		{name: "cpus rounds to zero", limits: Limits{CPUs: "0.004"}, wantErr: "rounds to CPUQuota=0%"},
+		{name: "negative cpu weight", limits: Limits{CPUWeight: -1}, wantErr: "invalid cpu_weight"},
+		{name: "cpu weight above max", limits: Limits{CPUWeight: 10001}, wantErr: "invalid cpu_weight"},
 	}
 
 	for _, tt := range tests {

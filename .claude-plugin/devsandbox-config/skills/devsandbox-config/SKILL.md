@@ -56,7 +56,7 @@ Start at `configuration/` and its **Quick Reference** table, which lists every c
 | `[proxy.log_skip]` - keeping entries out of the log | `.../docs/proxy/` | Skipping Log Entries |
 | proxy mode failing to start, pasta or egress lockdown errors | `.../docs/proxy/` | Requirements (bwrap backend); Troubleshooting |
 | `[sandbox] isolation` - bwrap vs docker vs krun | `.../docs/configuration/`, `.../docs/sandboxing/` | Isolation Backend; Isolation Backends |
-| `[sandbox.resources]` - `memory`, `cpus`, `pids` | `.../docs/configuration/`, `.../docs/sandboxing/` | Resource Limits |
+| `[sandbox.resources]` - `memory`, `cpus`, `pids`, `cpu_weight` | `.../docs/configuration/`, `.../docs/sandboxing/` | Resource Limits |
 | `[sandbox]` - `base_path`, `use_embedded`, `config_visibility`, `env_passthrough` | `.../docs/configuration/` | Sandbox Settings; Sandbox Environment Variables |
 | `[sandbox.mounts.rules]` - exposing an extra host path | `.../docs/configuration/`, `.../docs/sandboxing/` | Custom Mounts |
 | `[overlay]` and per-tool `mount_mode` - what persists between runs | `.../docs/configuration/`, `.../docs/sandboxing/` | Overlay Settings; Overlay Filesystem |

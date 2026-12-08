@@ -463,6 +463,56 @@ func TestKrunIsolator_SuppressesPIDsLimit(t *testing.T) {
 	}
 }
 
+// TestContainerEngines_ReportUnappliedCPUWeight verifies neither container
+// engine emits a CPU share flag for cpu_weight, and that each tells the user the
+// setting was dropped. The container cgroup competes with other containers and
+// services rather than desktop apps, so a translated weight would not do what
+// the setting promises; dropping it silently would leave the user believing it
+// is in force.
+func TestContainerEngines_ReportUnappliedCPUWeight(t *testing.T) {
+	engines := []struct {
+		name string
+		iso  *DockerIsolator
+	}{
+		{"docker", NewDockerIsolator(DockerConfig{CPUWeight: 20})},
+		{"krun", NewKrunIsolator(DockerConfig{CPUWeight: 20})},
+	}
+	for _, e := range engines {
+		t.Run(e.name, func(t *testing.T) {
+			var stderr bytes.Buffer
+			if err := notice.Setup("", false, &stderr); err != nil {
+				t.Fatalf("notice.Setup: %v", err)
+			}
+			notice.SetRunning()
+			t.Cleanup(func() {
+				notice.SetStartup()
+				_ = notice.Setup("", false, io.Discard)
+			})
+
+			e.iso.imageTag = "devsandbox:local"
+			cfg := &Config{
+				ProjectDir:  "/tmp/test-project",
+				SandboxHome: "/tmp/test-sandbox",
+				HomeDir:     "/home/testuser",
+				Shell:       "/bin/bash",
+			}
+			args, err := e.iso.buildRunArgs(cfg)
+			if err != nil {
+				t.Fatalf("buildRunArgs failed: %v", err)
+			}
+			for _, flag := range []string{"--cpu-shares", "-c", "--cgroup-conf"} {
+				if slices.Contains(args, flag) {
+					t.Errorf("%s must not be emitted for cpu_weight, got: %v", flag, args)
+				}
+			}
+			out := stderr.String()
+			if !strings.Contains(out, "cpu_weight = 20 was NOT applied") {
+				t.Errorf("alert must name the setting and say it was not applied, got: %q", out)
+			}
+		})
+	}
+}
+
 // assertFlagValue asserts that args contains flag immediately followed by want.
 func assertFlagValue(t *testing.T, args []string, flag, want string) {
 	t.Helper()

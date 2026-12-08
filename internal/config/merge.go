@@ -143,6 +143,9 @@ func mergeConfigs(base, overlay *Config) *Config {
 	if overlay.Sandbox.Resources.PIDs != 0 {
 		result.Sandbox.Resources.PIDs = overlay.Sandbox.Resources.PIDs
 	}
+	if overlay.Sandbox.Resources.CPUWeight != 0 {
+		result.Sandbox.Resources.CPUWeight = overlay.Sandbox.Resources.CPUWeight
+	}
 
 	// Sandbox mount rules: prepend overlay rules (higher priority)
 	if len(overlay.Sandbox.Mounts.Rules) > 0 {

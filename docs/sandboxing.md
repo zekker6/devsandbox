@@ -170,7 +170,7 @@ by running the sandbox inside a **systemd transient scope**. When
 ```
 systemd-run --user --scope --quiet --collect \
   --unit=devsandbox-<pid>-<rand> --description="devsandbox sandbox" \
-  -p MemoryMax=4G -p CPUQuota=200% -p TasksMax=2048 \
+  -p MemoryMax=4G -p CPUQuota=200% -p CPUWeight=20 -p TasksMax=2048 \
   - bwrap [args] - <command>
 ```
 
@@ -232,7 +232,7 @@ Requirements, all checked before the sandbox starts:
 - `systemd-run` on `PATH`
 - a running systemd **user** manager (`systemctl --user is-system-running`)
 - the controllers the limits need, **delegated** to `user@<uid>.service`:
-  `memory` for `memory`, `cpu` for `cpus`, `pids` for `pids`
+  `memory` for `memory`, `cpu` for `cpus` and `cpu_weight`, `pids` for `pids`
 
 **Fail fast, never silently unlimited.** A configured limit that cannot be
 enforced aborts the run with an error naming exactly what is missing. devsandbox

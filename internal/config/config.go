@@ -335,12 +335,15 @@ type ResourcesConfig struct {
 	CPUs string `toml:"cpus"`
 	// PIDs is the maximum number of processes/threads. Zero means unlimited.
 	PIDs int `toml:"pids"`
+	// CPUWeight is the scheduler share against other processes while the CPU
+	// is contended (1-10000, default 100). Zero leaves it unset.
+	CPUWeight int `toml:"cpu_weight"`
 }
 
 // Limits converts the section to the limit type the isolator and cgroups layers
 // use, so the conversion exists once rather than at each call site.
 func (r ResourcesConfig) Limits() cgroups.Limits {
-	return cgroups.Limits{Memory: r.Memory, CPUs: r.CPUs, PIDs: r.PIDs}
+	return cgroups.Limits{Memory: r.Memory, CPUs: r.CPUs, PIDs: r.PIDs, CPUWeight: r.CPUWeight}
 }
 
 // IsKeepContainerEnabled returns whether container persistence is enabled (defaults to true).
@@ -431,6 +434,7 @@ func (s SandboxConfig) ResolvedResources() ResourcesConfig {
 	if s.Resources.PIDs != 0 {
 		resolved.PIDs = s.Resources.PIDs
 	}
+	resolved.CPUWeight = s.Resources.CPUWeight
 	return resolved
 }
 
@@ -1062,6 +1066,9 @@ func validateResources(r ResourcesConfig, section string) error {
 	if r.PIDs < 0 {
 		return fmt.Errorf("invalid [%s] pids limit %d: must be zero (unlimited) or a positive number", section, r.PIDs)
 	}
+	if err := cgroups.ValidateCPUWeight(r.CPUWeight); err != nil {
+		return fmt.Errorf("[%s]: %w", section, err)
+	}
 	return nil
 }
 
@@ -1460,6 +1467,7 @@ port = 8080
 # limit cannot be enforced the launch is aborted with an error naming what is
 # missing, rather than running unlimited - so only set these once you want that
 # guarantee. pids is not enforceable on krun, which warns and skips it.
+# cpu_weight is applied on bwrap only; docker and krun warn and skip it.
 #
 # Prefer this block over the deprecated [sandbox.docker.resources], which is
 # still honored but applies to the docker and krun backends only.
@@ -1470,6 +1478,10 @@ port = 8080
 # cpus = "2"
 # Maximum number of processes and threads.
 # pids = 2048
+# CPU share against your other apps while the CPU is busy (1-10000, default
+# 100). Lower it to keep the desktop responsive under heavy sandbox load; it
+# caps nothing on an idle host.
+# cpu_weight = 20
 
 # Overlay filesystem settings (global)
 [overlay]

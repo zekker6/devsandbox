@@ -22,16 +22,21 @@ import (
 )
 
 // Limits describes the resource caps applied to a sandbox. Empty memory and
-// cpus strings, and a zero pids count, mean unlimited.
+// cpus strings, and a zero pids count, mean unlimited. A zero CPUWeight leaves
+// the scheduler weight at its default.
 type Limits struct {
 	Memory string
 	CPUs   string
 	PIDs   int
+	// CPUWeight is the cgroup v2 cpu.weight (1-10000, kernel default 100). It
+	// ranks the sandbox against sibling units only while the CPU is contended,
+	// and caps nothing on an idle host, unlike CPUs.
+	CPUWeight int
 }
 
 // IsZero reports whether no limits are configured.
 func (l Limits) IsZero() bool {
-	return l.Memory == "" && l.CPUs == "" && l.PIDs == 0
+	return l.Memory == "" && l.CPUs == "" && l.PIDs == 0 && l.CPUWeight == 0
 }
 
 // memoryPattern matches a byte count with an optional base-1024 unit suffix.
@@ -60,6 +65,23 @@ func ValidateMemory(s string) error {
 	return nil
 }
 
+// Bounds of the cgroup v2 cpu.weight interface file, which systemd's CPUWeight=
+// writes verbatim.
+const (
+	minCPUWeight = 1
+	maxCPUWeight = 10000
+)
+
+// ValidateCPUWeight checks a cpu_weight value. Zero means unset. It is exported
+// for the same reason as ValidateMemory: the config layer must accept exactly the
+// values this package translates.
+func ValidateCPUWeight(w int) error {
+	if w != 0 && (w < minCPUWeight || w > maxCPUWeight) {
+		return fmt.Errorf("invalid cpu_weight %d: must be between %d and %d (100 is the default share), or zero to leave it unset", w, minCPUWeight, maxCPUWeight)
+	}
+	return nil
+}
+
 // validateSystemdMemory adds the constraint that only holds under a transient
 // scope: systemd's MemoryMax=0 grants the scope no memory at all, so a sandbox
 // launched with it is OOM-killed the moment it starts. Docker reads the same
@@ -76,7 +98,7 @@ func validateSystemdMemory(s string) error {
 }
 
 // properties converts the limits to systemd unit properties, in a stable order:
-// memory, cpu, pids.
+// memory, cpu quota, cpu weight, pids.
 func (l Limits) properties() ([]string, error) {
 	var props []string
 
@@ -111,6 +133,13 @@ func (l Limits) properties() ([]string, error) {
 			return nil, fmt.Errorf("cpu limit %q rounds to CPUQuota=0%%, which would never schedule: use at least '0.01'", l.CPUs)
 		}
 		props = append(props, fmt.Sprintf("CPUQuota=%d%%", percent))
+	}
+
+	if err := ValidateCPUWeight(l.CPUWeight); err != nil {
+		return nil, err
+	}
+	if l.CPUWeight > 0 {
+		props = append(props, fmt.Sprintf("CPUWeight=%d", l.CPUWeight))
 	}
 
 	if l.PIDs < 0 {

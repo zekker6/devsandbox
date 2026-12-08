@@ -458,6 +458,18 @@ func Test_mergeConfigs_SandboxResources(t *testing.T) {
 			expected: ResourcesConfig{Memory: "1g", CPUs: "1", PIDs: 2048},
 		},
 		{
+			name:     "cpu weight overlay wins, unset keeps base",
+			base:     ResourcesConfig{Memory: "1g", CPUWeight: 50},
+			overlay:  ResourcesConfig{CPUWeight: 20},
+			expected: ResourcesConfig{Memory: "1g", CPUWeight: 20},
+		},
+		{
+			name:     "unset cpu weight overlay keeps base",
+			base:     ResourcesConfig{CPUWeight: 50},
+			overlay:  ResourcesConfig{PIDs: 64},
+			expected: ResourcesConfig{PIDs: 64, CPUWeight: 50},
+		},
+		{
 			name:     "overlay sets fields on empty base",
 			base:     ResourcesConfig{},
 			overlay:  ResourcesConfig{Memory: "512m", CPUs: "0.5", PIDs: 64},

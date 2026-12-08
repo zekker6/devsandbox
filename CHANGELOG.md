@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.24.0...HEAD)
 
+### Added
+
+- `cpu_weight` in `[sandbox.resources]` lowers the sandbox's CPU priority against your other apps on bwrap. A sandbox that runs large task batches then leaves your desktop responsive while the CPU is busy, and still uses all of the CPU when nothing else needs it. docker and krun warn and skip the setting. See [CPU priority](docs/configuration.md#cpu-priority).
+
 ### Fixed
 
 - bwrap can start shells installed in the NixOS system profile, such as Fish, and find system commands on `PATH`. It also uses the system profile for fallback Bash and can start proxy mode without `/bin/rm`. See [NixOS filesystem mounts](docs/sandboxing.md#nixos).

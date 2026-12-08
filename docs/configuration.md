@@ -24,7 +24,7 @@ This creates `~/.config/devsandbox/config.toml` with documented defaults.
 | `[proxy.filter]` | `default_action`, `ask_timeout`, `cache_decisions`, `rules` | [Proxy Mode docs](proxy.md#http-filtering) |
 | `[sandbox]` | `isolation`, `base_path`, `max_age`, `use_embedded`, `hide_env_files`, `config_visibility` | [Sandbox Settings](#sandbox-settings) |
 | `[sandbox.docker]` | `dockerfile`, `keep_container`, `resources` (deprecated) | [Isolation Backend](#isolation-backend) |
-| `[sandbox.resources]` | `memory`, `cpus`, `pids` | [Resource Limits](#resource-limits) |
+| `[sandbox.resources]` | `memory`, `cpus`, `pids`, `cpu_weight` | [Resource Limits](#resource-limits) |
 | `[sandbox.mounts.rules]` | `pattern`, `mode` | [Custom Mounts](#custom-mounts) |
 | `[overlay]` | `default` | [Overlay Settings](#overlay-settings) |
 | `[port_forwarding]` | `enabled`, `auto_detect`, `rules` | [Port Forwarding](#port-forwarding) |
@@ -449,9 +449,12 @@ memory = "4g"
 cpus = "2"
 # Maximum number of processes/threads. Zero means unlimited.
 pids = 2048
+# CPU share against your other apps while the CPU is busy (1-10000).
+# Zero or unset leaves the default share of 100. bwrap only.
+cpu_weight = 20
 ```
 
-All three fields are optional. Defaults differ by backend:
+All fields are optional. Defaults differ by backend:
 
 | Backend | Default when unset | `pids` |
 | --- | --- | --- |
@@ -461,6 +464,31 @@ All three fields are optional. Defaults differ by backend:
 
 Only krun applies defaults. On bwrap and docker an unset field means unlimited,
 so the sandbox behaves exactly as it did before you added the block.
+
+#### CPU priority
+
+`cpus` is a hard cap: the sandbox never gets more, even on an idle host.
+`cpu_weight` is a priority instead. It sets the cgroup v2 `cpu.weight` of the
+sandbox scope, and it only acts while the CPU is contended: with
+`cpu_weight = 20` and one busy desktop app at the default weight of 100, the
+sandbox gets about 1/6 of the contended CPU time, and all of it again when the
+app goes idle. Use it when you run large task batches in the sandbox and want
+your browser, editor and terminal to stay responsive without slowing the batch
+down on an otherwise idle machine.
+
+`nice` inside the sandbox does not have this effect. With the cgroup v2 `cpu`
+controller active, a nice value only ranks processes inside the same cgroup,
+so it cannot make the sandbox yield to an app in another scope.
+
+`cpu_weight` is applied on **bwrap only**, as systemd `CPUWeight=` on the same
+transient scope that carries the other limits, and it needs the `cpu`
+controller delegated like `cpus` does. The weight ranks the scope against its
+siblings under `app.slice` in the systemd user manager, which is where desktop
+apps run on a systemd desktop. docker and krun warn at launch and run with the
+default share: a container's cgroup sits under the engine's slice, where its
+weight competes with other containers and system services rather than your
+apps, and docker's conversion of `--cpu-shares` to `cpu.weight` differs
+between runtime versions.
 
 `memory` bounds the sandbox's **resident memory** on every backend. What it does
 to *swap* differs, so on a host with swap the same value is not the same

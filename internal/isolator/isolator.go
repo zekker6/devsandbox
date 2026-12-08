@@ -215,6 +215,7 @@ func (o options) dockerConfig() DockerConfig {
 		MemoryLimit:   o.containerLimits.Memory,
 		CPULimit:      o.containerLimits.CPUs,
 		PIDsLimit:     o.containerLimits.PIDs,
+		CPUWeight:     o.containerLimits.CPUWeight,
 		KeepContainer: o.keepContainer,
 	}
 }
@@ -241,6 +242,7 @@ func (o options) krunConfig() DockerConfig {
 		MemoryLimit:   memLimit,
 		CPULimit:      cpuLimit,
 		PIDsLimit:     o.containerLimits.PIDs,
+		CPUWeight:     o.containerLimits.CPUWeight,
 		KeepContainer: false,
 	}
 }

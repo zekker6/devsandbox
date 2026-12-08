@@ -124,6 +124,20 @@ func TestWithResources_DockerConfig(t *testing.T) {
 	// which starts from a hand-built DockerConfig and so cannot see this hop. A
 	// dropped assignment here means a configured pids silently applies to
 	// nothing: no --pids-limit flag, and no warning either.
+	// cpu_weight must reach the container config too, or the "not applied"
+	// alert in buildCommonArgs never fires and the setting vanishes silently.
+	weighted := cgroups.Limits{CPUWeight: 20}
+	o := applyOptions(WithResources(weighted, weighted))
+	if got := o.dockerConfig().CPUWeight; got != 20 {
+		t.Errorf("dockerConfig().CPUWeight = %d, want 20", got)
+	}
+	if got := o.krunConfig().CPUWeight; got != 20 {
+		t.Errorf("krunConfig().CPUWeight = %d, want 20", got)
+	}
+	if got := o.bwrapConfig().Limits.CPUWeight; got != 20 {
+		t.Errorf("bwrapConfig().Limits.CPUWeight = %d, want 20", got)
+	}
+
 	explicit := applyOptions(neutralResources("8g", "4", 2048)).dockerConfig()
 	if explicit.MemoryLimit != "8g" || explicit.CPULimit != "4" || explicit.PIDsLimit != 2048 {
 		t.Errorf("docker limits = (%q,%q,%d), want (8g,4,2048)",

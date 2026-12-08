@@ -858,6 +858,35 @@ func TestValidate(t *testing.T) {
 			wantErr: false,
 		},
 		{
+			name: "valid sandbox cpu_weight",
+			cfg: &Config{
+				Sandbox: SandboxConfig{
+					Resources: ResourcesConfig{CPUWeight: 20},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "sandbox cpu_weight above max",
+			cfg: &Config{
+				Sandbox: SandboxConfig{
+					Resources: ResourcesConfig{CPUWeight: 10001},
+				},
+			},
+			wantErr: true,
+			errMsg:  "[sandbox.resources]: invalid cpu_weight",
+		},
+		{
+			name: "negative sandbox cpu_weight",
+			cfg: &Config{
+				Sandbox: SandboxConfig{
+					Resources: ResourcesConfig{CPUWeight: -5},
+				},
+			},
+			wantErr: true,
+			errMsg:  "invalid cpu_weight",
+		},
+		{
 			name: "valid otlp header_sources",
 			cfg: &Config{
 				Logging: LoggingConfig{
@@ -1272,6 +1301,16 @@ func TestSandboxConfig_ResolvedResources(t *testing.T) {
 				Resources: ResourcesConfig{PIDs: 128},
 			},
 			expected: ResourcesConfig{Memory: "512m", CPUs: "0.5", PIDs: 128},
+		},
+		{
+			name: "cpu weight comes from the new section only",
+			sandbox: SandboxConfig{
+				Docker: DockerConfig{
+					Resources: DockerResourcesConfig{Memory: "512m"},
+				},
+				Resources: ResourcesConfig{CPUWeight: 20},
+			},
+			expected: ResourcesConfig{Memory: "512m", CPUWeight: 20},
 		},
 		{
 			name: "new memory overrides deprecated, deprecated cpus kept",

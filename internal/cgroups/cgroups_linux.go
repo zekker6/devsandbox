@@ -27,12 +27,26 @@ var (
 	procCgroupPath = "/proc/self/cgroup"
 )
 
-// limitNames maps a cgroup v2 controller to the config field that needs it, so
-// a delegation failure can name the limit the user actually wrote.
-var limitNames = map[string]string{
-	"memory": "memory",
-	"cpu":    "cpus",
-	"pids":   "pids",
+// limitNames names the configured fields that need a cgroup v2 controller, so a
+// delegation failure can name the setting the user actually wrote. The cpu
+// controller serves both cpus and cpu_weight.
+func limitNames(l Limits, controller string) string {
+	switch controller {
+	case "memory":
+		return "memory"
+	case "pids":
+		return "pids"
+	case "cpu":
+		var names []string
+		if l.CPUs != "" {
+			names = append(names, "cpus")
+		}
+		if l.CPUWeight > 0 {
+			names = append(names, "cpu_weight")
+		}
+		return strings.Join(names, " and ")
+	}
+	return controller
 }
 
 // Preflight verifies the limits can actually be enforced before anything is
@@ -177,7 +191,7 @@ func requiredControllers(l Limits) []string {
 	if l.Memory != "" {
 		out = append(out, "memory")
 	}
-	if l.CPUs != "" {
+	if l.CPUs != "" || l.CPUWeight > 0 {
 		out = append(out, "cpu")
 	}
 	if l.PIDs > 0 {
@@ -240,8 +254,8 @@ func checkDelegation(l Limits) error {
 	for _, c := range requiredControllers(l) {
 		if !slices.Contains(available, c) {
 			return fmt.Errorf(
-				"the systemd user manager does not have the %q cgroup controller delegated, so the configured %s limit would be silently ignored: delegate it with a drop-in on user@.service setting 'Delegate=cpu cpuset io memory pids'",
-				c, limitNames[c],
+				"the systemd user manager does not have the %q cgroup controller delegated, so the configured %s setting would be silently ignored: delegate it with a drop-in on user@.service setting 'Delegate=cpu cpuset io memory pids'",
+				c, limitNames(l, c),
 			)
 		}
 	}
