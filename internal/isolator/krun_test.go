@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"devsandbox/internal/cgroups"
 	"devsandbox/internal/notice"
 )
 
@@ -473,9 +474,12 @@ func TestContainerEngines_ReportUnappliedCPUWeight(t *testing.T) {
 	engines := []struct {
 		name string
 		iso  *DockerIsolator
+		want string
 	}{
-		{"docker", NewDockerIsolator(DockerConfig{CPUWeight: 20})},
-		{"krun", NewKrunIsolator(DockerConfig{CPUWeight: 20})},
+		{"docker", NewDockerIsolator(DockerConfig{CPUWeight: 20}), "cpu_weight = 20 was NOT applied"},
+		{"krun", NewKrunIsolator(DockerConfig{CPUWeight: 20}), "cpu_weight = 20 was NOT applied"},
+		{"docker idle", NewDockerIsolator(DockerConfig{CPUWeight: cgroups.CPUWeightIdle}), "cpu_weight = idle was NOT applied"},
+		{"krun idle", NewKrunIsolator(DockerConfig{CPUWeight: cgroups.CPUWeightIdle}), "cpu_weight = idle was NOT applied"},
 	}
 	for _, e := range engines {
 		t.Run(e.name, func(t *testing.T) {
@@ -506,7 +510,7 @@ func TestContainerEngines_ReportUnappliedCPUWeight(t *testing.T) {
 				}
 			}
 			out := stderr.String()
-			if !strings.Contains(out, "cpu_weight = 20 was NOT applied") {
+			if !strings.Contains(out, e.want) {
 				t.Errorf("alert must name the setting and say it was not applied, got: %q", out)
 			}
 		})

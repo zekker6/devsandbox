@@ -41,7 +41,7 @@ func limitNames(l Limits, controller string) string {
 		if l.CPUs != "" {
 			names = append(names, "cpus")
 		}
-		if l.CPUWeight > 0 {
+		if l.CPUWeight != 0 {
 			names = append(names, "cpu_weight")
 		}
 		return strings.Join(names, " and ")
@@ -191,7 +191,7 @@ func requiredControllers(l Limits) []string {
 	if l.Memory != "" {
 		out = append(out, "memory")
 	}
-	if l.CPUs != "" || l.CPUWeight > 0 {
+	if l.CPUs != "" || l.CPUWeight != 0 {
 		out = append(out, "cpu")
 	}
 	if l.PIDs > 0 {
@@ -258,6 +258,24 @@ func checkDelegation(l Limits) error {
 				c, limitNames(l, c),
 			)
 		}
+	}
+	if l.CPUWeight == CPUWeightIdle {
+		return checkCPUIdle()
+	}
+	return nil
+}
+
+// checkCPUIdle verifies the kernel exposes cpu.idle (Linux 5.15 and newer) in
+// the subtree the scope lands in. On an older kernel systemd still accepts
+// CPUWeight=idle, so the scope probe passes; the cgroup write then fails and
+// systemd reports it only in the journal, which leaves the sandbox at the
+// default weight while the user believes it runs idle.
+func checkCPUIdle() error {
+	managerCgroup, _ := userManagerCgroup()
+	file := filepath.Join(cgroupRoot, filepath.FromSlash(managerCgroup), "cpu.idle")
+	if _, err := os.Stat(file); err != nil {
+		return fmt.Errorf("cpu_weight = %q needs the cgroup v2 cpu.idle interface (Linux 5.15 or newer), but %s cannot be accessed: %w; use a numeric cpu_weight such as 1 instead",
+			cpuWeightIdleName, file, err)
 	}
 	return nil
 }

@@ -336,8 +336,8 @@ type ResourcesConfig struct {
 	// PIDs is the maximum number of processes/threads. Zero means unlimited.
 	PIDs int `toml:"pids"`
 	// CPUWeight is the scheduler share against other processes while the CPU
-	// is contended (1-10000, default 100). Zero leaves it unset.
-	CPUWeight int `toml:"cpu_weight"`
+	// is contended (1-10000, default 100), or "idle". Zero leaves it unset.
+	CPUWeight cgroups.CPUWeight `toml:"cpu_weight"`
 }
 
 // Limits converts the section to the limit type the isolator and cgroups layers
@@ -1480,7 +1480,8 @@ port = 8080
 # pids = 2048
 # CPU share against your other apps while the CPU is busy (1-10000, default
 # 100). Lower it to keep the desktop responsive under heavy sandbox load; it
-# caps nothing on an idle host.
+# caps nothing on an idle host. "idle" runs the sandbox only when your other
+# apps leave the CPU free (Linux 5.15 or newer).
 # cpu_weight = 20
 
 # Overlay filesystem settings (global)

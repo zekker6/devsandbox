@@ -65,6 +65,18 @@ func fakeHierarchy(t *testing.T, controllers string) string {
 	return root
 }
 
+// fakeHierarchyWithCPUIdle is fakeHierarchy on a kernel that exposes cpu.idle
+// in the user manager cgroup.
+func fakeHierarchyWithCPUIdle(t *testing.T, controllers string) string {
+	t.Helper()
+	root := fakeHierarchy(t, controllers)
+	file := filepath.Join(root, filepath.FromSlash(conventionalCgroup()), "cpu.idle")
+	if err := os.WriteFile(file, []byte("0\n"), 0o600); err != nil {
+		t.Fatalf("write fake cpu.idle: %v", err)
+	}
+	return root
+}
+
 func TestRequiredControllers(t *testing.T) {
 	tests := []struct {
 		name   string
@@ -78,6 +90,7 @@ func TestRequiredControllers(t *testing.T) {
 		{name: "zero pids is unset", limits: Limits{Memory: "1g", PIDs: 0}, want: []string{"memory"}},
 		{name: "cpu weight maps to cpu", limits: Limits{CPUWeight: 20}, want: []string{"cpu"}},
 		{name: "cpus and cpu weight need cpu once", limits: Limits{CPUs: "2", CPUWeight: 20}, want: []string{"cpu"}},
+		{name: "idle cpu weight maps to cpu", limits: Limits{CPUWeight: CPUWeightIdle}, want: []string{"cpu"}},
 		{
 			name:   "all three",
 			limits: Limits{Memory: "4g", CPUs: "2", PIDs: 64},
@@ -224,6 +237,35 @@ func TestCheckDelegation(t *testing.T) {
 			procCgroup:  "0::/\n",
 			limits:      Limits{CPUs: "2", CPUWeight: 20},
 			wantErr:     `so the configured cpus and cpu_weight setting`,
+		},
+		{
+			name:        "idle cpu weight with cpu.idle present",
+			controllers: "cpu memory pids\n",
+			procCgroup:  "0::/\n",
+			root:        fakeHierarchyWithCPUIdle,
+			limits:      Limits{CPUWeight: CPUWeightIdle},
+		},
+		{
+			// An older kernel has no cpu.idle, and systemd would accept the
+			// property and only log the failed write to the journal.
+			name:        "idle cpu weight without cpu.idle",
+			controllers: "cpu memory pids\n",
+			procCgroup:  "0::/\n",
+			limits:      Limits{CPUWeight: CPUWeightIdle},
+			wantErr:     `cpu_weight = "idle" needs the cgroup v2 cpu.idle interface`,
+		},
+		{
+			name:        "numeric cpu weight does not need cpu.idle",
+			controllers: "cpu memory pids\n",
+			procCgroup:  "0::/\n",
+			limits:      Limits{CPUWeight: 1},
+		},
+		{
+			name:        "idle cpu weight reports missing cpu controller first",
+			controllers: "memory pids\n",
+			procCgroup:  "0::/\n",
+			limits:      Limits{CPUWeight: CPUWeightIdle},
+			wantErr:     `"cpu" cgroup controller delegated, so the configured cpu_weight setting`,
 		},
 		{
 			name:        "memory missing",

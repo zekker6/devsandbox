@@ -5,6 +5,7 @@ import (
 	"slices"
 	"testing"
 
+	"devsandbox/internal/cgroups"
 	"devsandbox/internal/source"
 )
 
@@ -462,6 +463,12 @@ func Test_mergeConfigs_SandboxResources(t *testing.T) {
 			base:     ResourcesConfig{Memory: "1g", CPUWeight: 50},
 			overlay:  ResourcesConfig{CPUWeight: 20},
 			expected: ResourcesConfig{Memory: "1g", CPUWeight: 20},
+		},
+		{
+			name:     "idle cpu weight overlay wins",
+			base:     ResourcesConfig{CPUWeight: 50},
+			overlay:  ResourcesConfig{CPUWeight: cgroups.CPUWeightIdle},
+			expected: ResourcesConfig{CPUWeight: cgroups.CPUWeightIdle},
 		},
 		{
 			name:     "unset cpu weight overlay keeps base",

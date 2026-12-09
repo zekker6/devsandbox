@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"devsandbox/internal/cgroups"
 	"devsandbox/internal/notice"
 	"devsandbox/internal/source"
 
@@ -862,6 +863,15 @@ func TestValidate(t *testing.T) {
 			cfg: &Config{
 				Sandbox: SandboxConfig{
 					Resources: ResourcesConfig{CPUWeight: 20},
+				},
+			},
+			wantErr: false,
+		},
+		{
+			name: "valid sandbox cpu_weight idle",
+			cfg: &Config{
+				Sandbox: SandboxConfig{
+					Resources: ResourcesConfig{CPUWeight: cgroups.CPUWeightIdle},
 				},
 			},
 			wantErr: false,
@@ -2128,6 +2138,46 @@ func captureDeprecationWarnings(t *testing.T) *strings.Builder {
 		_ = notice.Setup("", false, io.Discard)
 	})
 	return &stderr
+}
+
+// TestLoadFrom_CPUWeight pins the decoding of both cpu_weight forms through the
+// real loader, including that a negative integer cannot reach the idle sentinel.
+func TestLoadFrom_CPUWeight(t *testing.T) {
+	tests := []struct {
+		name    string
+		value   string
+		want    cgroups.CPUWeight
+		wantErr string
+	}{
+		{name: "integer", value: "20", want: 20},
+		{name: "idle", value: `"idle"`, want: cgroups.CPUWeightIdle},
+		{name: "minus one", value: "-1", wantErr: "invalid cpu_weight -1"},
+		{name: "unknown string", value: `"low"`, wantErr: `the only string value is "idle"`},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "config.toml")
+			data := "[sandbox.resources]\ncpu_weight = " + tt.value + "\n"
+			if err := os.WriteFile(path, []byte(data), 0o600); err != nil {
+				t.Fatalf("write config: %v", err)
+			}
+
+			cfg, err := LoadFrom(path)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("LoadFrom() error = %v, want it to contain %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("LoadFrom() unexpected error: %v", err)
+			}
+			if got := cfg.Sandbox.Resources.CPUWeight; got != tt.want {
+				t.Errorf("cpu_weight = %v, want %v", got, tt.want)
+			}
+		})
+	}
 }
 
 func TestLoadWithProjectDir_NoDeprecationWarningWithoutDockerResources(t *testing.T) {

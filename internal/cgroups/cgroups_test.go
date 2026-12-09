@@ -31,6 +31,7 @@ func TestLimits_IsZero(t *testing.T) {
 		{name: "all set", limits: Limits{Memory: "4g", CPUs: "2", PIDs: 64}, want: false},
 		{name: "negative pids", limits: Limits{PIDs: -1}, want: false},
 		{name: "cpu weight set", limits: Limits{CPUWeight: 20}, want: false},
+		{name: "cpu weight idle", limits: Limits{CPUWeight: CPUWeightIdle}, want: false},
 	}
 
 	for _, tt := range tests {
@@ -63,6 +64,7 @@ func TestLimits_Properties(t *testing.T) {
 		{name: "cpu weight only", limits: Limits{CPUWeight: 20}, want: []string{"CPUWeight=20"}},
 		{name: "cpu weight lower bound", limits: Limits{CPUWeight: 1}, want: []string{"CPUWeight=1"}},
 		{name: "cpu weight upper bound", limits: Limits{CPUWeight: 10000}, want: []string{"CPUWeight=10000"}},
+		{name: "cpu weight idle", limits: Limits{CPUWeight: CPUWeightIdle}, want: []string{"CPUWeight=idle"}},
 		{
 			name:   "all four in stable order",
 			limits: Limits{Memory: "4g", CPUs: "2", PIDs: 2048, CPUWeight: 50},
@@ -115,9 +117,8 @@ func TestLimits_PropertiesErrors(t *testing.T) {
 		{name: "absurd cpus", limits: Limits{CPUs: "1e9"}, wantErr: "invalid cpu limit"},
 		{name: "negative pids", limits: Limits{PIDs: -1}, wantErr: "invalid pids limit"},
 		{name: "cpus rounds to zero", limits: Limits{CPUs: "0.004"}, wantErr: "rounds to CPUQuota=0%"},
-		{name: "negative cpu weight", limits: Limits{CPUWeight: -1}, wantErr: "invalid cpu_weight"},
-		{name: "cpu weight above max", limits: Limits{CPUWeight: 10001}, wantErr: "invalid cpu_weight"},
-	}
+		{name: "negative cpu weight other than idle", limits: Limits{CPUWeight: -5}, wantErr: "invalid cpu_weight"},
+		{name: "cpu weight above max", limits: Limits{CPUWeight: 10001}, wantErr: "invalid cpu_weight"}}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -381,5 +382,54 @@ func TestWrap_Errors(t *testing.T) {
 func TestPreflight_ZeroLimits(t *testing.T) {
 	if err := Preflight(Limits{}); err != nil {
 		t.Errorf("Preflight(Limits{}) = %v, want nil", err)
+	}
+}
+
+func TestCPUWeight_UnmarshalTOML(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      any
+		want    CPUWeight
+		wantErr string
+	}{
+		{name: "integer", in: int64(20), want: 20},
+		{name: "zero is unset", in: int64(0), want: 0},
+		{name: "upper bound", in: int64(10000), want: 10000},
+		{name: "idle", in: "idle", want: CPUWeightIdle},
+		// -1 is the idle sentinel in Go, so a config integer must never reach it.
+		{name: "minus one is not idle", in: int64(-1), wantErr: "invalid cpu_weight -1"},
+		{name: "above max", in: int64(10001), wantErr: "invalid cpu_weight 10001"},
+		{name: "beyond int range", in: int64(1) << 62, wantErr: "invalid cpu_weight"},
+		{name: "other string", in: "low", wantErr: `the only string value is "idle"`},
+		{name: "case variant", in: "IDLE", wantErr: `the only string value is "idle"`},
+		{name: "float", in: 20.5, wantErr: "expected an integer or"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var w CPUWeight
+			err := w.UnmarshalTOML(tt.in)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("UnmarshalTOML(%v) error = %v, want it to contain %q", tt.in, err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("UnmarshalTOML(%v) unexpected error: %v", tt.in, err)
+			}
+			if w != tt.want {
+				t.Errorf("UnmarshalTOML(%v) = %v, want %v", tt.in, w, tt.want)
+			}
+		})
+	}
+}
+
+func TestCPUWeight_String(t *testing.T) {
+	if got := CPUWeightIdle.String(); got != "idle" {
+		t.Errorf("CPUWeightIdle.String() = %q, want idle", got)
+	}
+	if got := CPUWeight(20).String(); got != "20" {
+		t.Errorf("CPUWeight(20).String() = %q, want 20", got)
 	}
 }

@@ -6,7 +6,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
-- `cpu_weight` in `[sandbox.resources]` lowers the sandbox's CPU priority against your other apps on bwrap. A sandbox that runs large task batches then leaves your desktop responsive while the CPU is busy, and still uses all of the CPU when nothing else needs it. docker and krun warn and skip the setting. See [CPU priority](docs/configuration.md#cpu-priority).
+- `cpu_weight` in `[sandbox.resources]` lowers the sandbox's CPU priority against your other apps on bwrap. A sandbox that runs large task batches then leaves your desktop responsive while the CPU is busy, and still uses all of the CPU when nothing else needs it. Set `cpu_weight = "idle"` to run the sandbox only when your other apps leave the CPU free, which also keeps audio and other latency-sensitive apps from skipping under load (Linux 5.15 or newer). docker and krun warn and skip the setting. See [CPU priority](docs/configuration.md#cpu-priority).
 
 ### Fixed
 

@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"devsandbox/internal/cgroups"
 	"devsandbox/internal/config"
 	"devsandbox/internal/egress"
 	"devsandbox/internal/fsutil"
@@ -92,7 +93,7 @@ type DockerConfig struct {
 	PIDsLimit int
 	// CPUWeight is carried only so buildCommonArgs can report that it was not
 	// applied: neither container engine enforces it - see buildCommonArgs.
-	CPUWeight int
+	CPUWeight cgroups.CPUWeight
 	// KeepContainer keeps the container after exit for fast restarts.
 	KeepContainer bool
 }
@@ -1509,8 +1510,8 @@ func (d *DockerIsolator) buildCommonArgs(cfg *Config) ([]string, error) {
 	// app.slice the setting exists to protect. The shares-to-weight conversion
 	// also differs between runtime versions (runc 1.3.2 and crun 1.23 changed
 	// the formula), so the applied value would not be the configured one.
-	if d.config.CPUWeight > 0 {
-		d.logAlert("%s: cpu_weight = %d was NOT applied. The container's cgroup competes with other "+
+	if d.config.CPUWeight != 0 {
+		d.logAlert("%s: cpu_weight = %s was NOT applied. The container's cgroup competes with other "+
 			"containers and services, not with your desktop apps, so the weight would not do what it "+
 			"promises. The sandbox runs at the default CPU share. Use the bwrap backend to apply cpu_weight, "+
 			"or cpus to cap the sandbox.", d.engine.binary, d.config.CPUWeight)

@@ -28,10 +28,55 @@ type Limits struct {
 	Memory string
 	CPUs   string
 	PIDs   int
-	// CPUWeight is the cgroup v2 cpu.weight (1-10000, kernel default 100). It
-	// ranks the sandbox against sibling units only while the CPU is contended,
-	// and caps nothing on an idle host, unlike CPUs.
-	CPUWeight int
+	// CPUWeight is the cgroup v2 cpu.weight (1-10000, kernel default 100), or
+	// CPUWeightIdle. It ranks the sandbox against sibling units only while the
+	// CPU is contended, and caps nothing on an idle host, unlike CPUs.
+	CPUWeight CPUWeight
+}
+
+// CPUWeight is the cpu_weight setting: a cgroup v2 cpu.weight, CPUWeightIdle,
+// or zero for unset. It decodes from a TOML integer or the string "idle".
+type CPUWeight int
+
+// CPUWeightIdle marks the scope for idle scheduling: systemd CPUWeight=idle,
+// which sets cgroup v2 cpu.idle. The sandbox then runs only when its sibling
+// units leave the CPU free, and a host task that wakes up preempts it at once,
+// which a low weight does not guarantee. The value sits outside the weight
+// range, and UnmarshalTOML rejects every negative integer, so no number in a
+// config file can mean it.
+const CPUWeightIdle CPUWeight = -1
+
+// cpuWeightIdleName is the config and systemd spelling of CPUWeightIdle.
+const cpuWeightIdleName = "idle"
+
+// String renders the value as both the config file and systemd spell it.
+func (w CPUWeight) String() string {
+	if w == CPUWeightIdle {
+		return cpuWeightIdleName
+	}
+	return strconv.Itoa(int(w))
+}
+
+// UnmarshalTOML accepts an integer weight or the string "idle". The decoder
+// calls it for every cpu_weight key, so it is where a negative integer has to
+// be refused: converting -1 would otherwise read as idle.
+func (w *CPUWeight) UnmarshalTOML(v any) error {
+	switch v := v.(type) {
+	case int64:
+		if v < 0 || v > maxCPUWeight {
+			return cpuWeightRangeError(strconv.FormatInt(v, 10))
+		}
+		*w = CPUWeight(v)
+		return nil
+	case string:
+		if v != cpuWeightIdleName {
+			return fmt.Errorf("invalid cpu_weight %q: the only string value is %q; use an integer for a weight", v, cpuWeightIdleName)
+		}
+		*w = CPUWeightIdle
+		return nil
+	default:
+		return fmt.Errorf("invalid cpu_weight: expected an integer or %q, got %T", cpuWeightIdleName, v)
+	}
 }
 
 // IsZero reports whether no limits are configured.
@@ -75,11 +120,15 @@ const (
 // ValidateCPUWeight checks a cpu_weight value. Zero means unset. It is exported
 // for the same reason as ValidateMemory: the config layer must accept exactly the
 // values this package translates.
-func ValidateCPUWeight(w int) error {
-	if w != 0 && (w < minCPUWeight || w > maxCPUWeight) {
-		return fmt.Errorf("invalid cpu_weight %d: must be between %d and %d (100 is the default share), or zero to leave it unset", w, minCPUWeight, maxCPUWeight)
+func ValidateCPUWeight(w CPUWeight) error {
+	if w != 0 && w != CPUWeightIdle && (w < minCPUWeight || w > maxCPUWeight) {
+		return cpuWeightRangeError(strconv.Itoa(int(w)))
 	}
 	return nil
+}
+
+func cpuWeightRangeError(value string) error {
+	return fmt.Errorf("invalid cpu_weight %s: must be between %d and %d (100 is the default share), %q, or zero to leave it unset", value, minCPUWeight, maxCPUWeight, cpuWeightIdleName)
 }
 
 // validateSystemdMemory adds the constraint that only holds under a transient
@@ -138,8 +187,8 @@ func (l Limits) properties() ([]string, error) {
 	if err := ValidateCPUWeight(l.CPUWeight); err != nil {
 		return nil, err
 	}
-	if l.CPUWeight > 0 {
-		props = append(props, fmt.Sprintf("CPUWeight=%d", l.CPUWeight))
+	if l.CPUWeight != 0 {
+		props = append(props, "CPUWeight="+l.CPUWeight.String())
 	}
 
 	if l.PIDs < 0 {

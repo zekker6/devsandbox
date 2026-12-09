@@ -233,6 +233,7 @@ Requirements, all checked before the sandbox starts:
 - a running systemd **user** manager (`systemctl --user is-system-running`)
 - the controllers the limits need, **delegated** to `user@<uid>.service`:
   `memory` for `memory`, `cpu` for `cpus` and `cpu_weight`, `pids` for `pids`
+- for `cpu_weight = "idle"`, the `cpu.idle` interface (Linux 5.15 or newer)
 
 **Fail fast, never silently unlimited.** A configured limit that cannot be
 enforced aborts the run with an error naming exactly what is missing. devsandbox

@@ -449,8 +449,8 @@ memory = "4g"
 cpus = "2"
 # Maximum number of processes/threads. Zero means unlimited.
 pids = 2048
-# CPU share against your other apps while the CPU is busy (1-10000).
-# Zero or unset leaves the default share of 100. bwrap only.
+# CPU share against your other apps while the CPU is busy (1-10000), or
+# "idle". Zero or unset leaves the default share of 100. bwrap only.
 cpu_weight = 20
 ```
 
@@ -475,6 +475,16 @@ sandbox gets about 1/6 of the contended CPU time, and all of it again when the
 app goes idle. Use it when you run large task batches in the sandbox and want
 your browser, editor and terminal to stay responsive without slowing the batch
 down on an otherwise idle machine.
+
+A low weight is a share, not a latency guarantee. When the sandbox keeps every
+core busy, a host thread that wakes up can still wait for a sandbox task to use
+up its time slice, and work with short deadlines, such as audio playback, can
+skip. `cpu_weight = "idle"` closes that gap. It sets systemd `CPUWeight=idle`,
+which sets the cgroup v2 `cpu.idle` of the sandbox scope: the sandbox runs only
+when the other apps under `app.slice` leave the CPU free, and a host task that
+wakes up preempts it at once. The batch still uses all of an idle machine. It
+needs Linux 5.15 or newer; on an older kernel the launch aborts with an error
+that names the missing `cpu.idle` file.
 
 `nice` inside the sandbox does not have this effect. With the cgroup v2 `cpu`
 controller active, a nice value only ranks processes inside the same cgroup,
