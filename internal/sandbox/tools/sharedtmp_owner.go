@@ -30,7 +30,7 @@ func recordSharedTmpOwner(homeDir, sandboxHome string) error {
 	if err := os.MkdirAll(root, 0o700); err != nil {
 		return fmt.Errorf("shared tmp: create owner directory: %w", err)
 	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(root, sharedTmpSessionID(sandboxHome)), []byte(sandboxHome), 0o600); err != nil {
+	if err := fsutil.WriteFileAtomicIfChanged(filepath.Join(root, sharedTmpSessionID(sandboxHome)), []byte(sandboxHome), 0o600); err != nil {
 		return fmt.Errorf("shared tmp: record owner: %w", err)
 	}
 	return nil

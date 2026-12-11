@@ -562,3 +562,13 @@ func TestMergeConfigs_ShellWrappersEmptyLayers(t *testing.T) {
 		})
 	}
 }
+
+func Test_mergeConfigs_CAKeyType(t *testing.T) {
+	base := &Config{Proxy: ProxyConfig{CAKeyType: CAKeyTypeRSA}}
+	if got := mergeConfigs(base, &Config{}).Proxy.CAKeyType; got != CAKeyTypeRSA {
+		t.Errorf("unset overlay ca_key_type = %q, want base %q", got, CAKeyTypeRSA)
+	}
+	if got := mergeConfigs(base, &Config{Proxy: ProxyConfig{CAKeyType: CAKeyTypeECDSA}}).Proxy.CAKeyType; got != CAKeyTypeECDSA {
+		t.Errorf("overlay ca_key_type = %q, want %q", got, CAKeyTypeECDSA)
+	}
+}

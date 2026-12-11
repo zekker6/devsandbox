@@ -385,7 +385,9 @@ func (d *DockerIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 	// guard and the run so only one wins; the loser fails fast below. Docker is
 	// unaffected (anonymous --rm, no name collision).
 	if d.engine.microVM {
+		stopLock := cfg.StartupTimer.Phase("microvm_lock")
 		lock, lockErr := acquireMicroVMSessionLock(d.containerName(sandboxCfg.ProjectDir))
+		stopLock()
 		if lockErr != nil {
 			return lockErr
 		}
@@ -393,10 +395,15 @@ func (d *DockerIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 	}
 
 	// Build command
+	stopBuild := cfg.StartupTimer.Phase("engine_build")
 	result, err := d.BuildDocker(ctx, isoCfg)
+	stopBuild()
 	if err != nil {
 		return err
 	}
+	// Flushed before the action: from here the engine starts the container and
+	// the workload in one call, so there is no later point that is still startup.
+	cfg.StartupTimer.FlushToInfo()
 
 	// Watch the container's cgroup for OOM kills for as long as the session runs.
 	// It is started before the action rather than inside each branch: all three end

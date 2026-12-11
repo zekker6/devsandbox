@@ -9,6 +9,7 @@ import (
 	"devsandbox/internal/cgroups"
 	"devsandbox/internal/config"
 	"devsandbox/internal/logging"
+	"devsandbox/internal/notice"
 	"devsandbox/internal/proxy"
 	"devsandbox/internal/sandbox"
 )
@@ -60,6 +61,10 @@ type RunConfig struct {
 
 	// SandboxName is the human-readable session name (from --name or auto-generated).
 	SandboxName string
+
+	// StartupTimer records startup phase durations when DEVSANDBOX_DEBUG is set.
+	// Nil when debug timing is disabled.
+	StartupTimer *notice.Timer
 }
 
 // Isolator is the interface for sandbox backends.

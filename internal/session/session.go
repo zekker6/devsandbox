@@ -429,7 +429,7 @@ func (s *Store) write(sess *Session) error {
 		return fmt.Errorf("marshal session %q: %w", sess.Name, err)
 	}
 
-	if err := fsutil.WriteFileAtomic(s.filePath(sess.Name), data, 0o600); err != nil {
+	if err := fsutil.WriteFileAtomicNoSync(s.filePath(sess.Name), data, 0o600); err != nil {
 		return fmt.Errorf("write session %q: %w", sess.Name, err)
 	}
 	return nil

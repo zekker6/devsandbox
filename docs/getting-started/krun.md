@@ -119,7 +119,7 @@ A different kernel version inside the sandbox confirms the workload is running b
 If `[tools.docker]` is enabled, devsandbox mounts a filtered Docker socket into the sandbox - and a loud warning is printed at startup:
 
 ```
-Docker socket proxy enabled. The sandbox can access ALL existing Docker containers on this host.
+Docker socket proxy enabled: the sandbox can access ALL Docker containers on this host and may reach host resources through them.
 ```
 
 Mounting your host Docker into a microVM meant for untrusted code hands the guest host-level access and defeats the whole point of krun. Turn it off:

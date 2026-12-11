@@ -937,7 +937,7 @@ func generateSafeRepoConfig(src, dst string) error {
 		return err
 	}
 
-	return fsutil.WriteFileAtomic(dst, []byte(out.String()), 0o644)
+	return fsutil.WriteFileAtomicIfChanged(dst, []byte(out.String()), 0o644)
 }
 
 // splitConfigKV splits a "key = value" line. Returns ok=false if there's no '='.
@@ -1452,7 +1452,7 @@ func (g *Git) copyAuxFile(f gitAuxFile, values, origins map[string]string, homeD
 		return "", false
 	}
 
-	if err := fsutil.WriteFileAtomic(filepath.Join(sandboxHome, f.safeName), data, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomicIfChanged(filepath.Join(sandboxHome, f.safeName), data, 0o644); err != nil {
 		// devsandbox's own failure, not a mistake in the user's config, so it
 		// is reported whether the key was configured or defaulted.
 		notice.Alert("git: could not copy %s into the sandbox (%v); the sandbox will not see it", src, err)
@@ -1959,7 +1959,7 @@ func generateSafeGitconfig(values map[string]string, dst string) error {
 		content += "[core]\n" + core.String()
 	}
 
-	return fsutil.WriteFileAtomic(dst, []byte(content), 0o644)
+	return fsutil.WriteFileAtomicIfChanged(dst, []byte(content), 0o644)
 }
 
 // safeConfigValue renders one allowlisted value for the generated config,

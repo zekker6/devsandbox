@@ -82,7 +82,7 @@ func SaveMetadata(m *Metadata, sandboxRoot string) error {
 		return fmt.Errorf("failed to marshal metadata: %w", err)
 	}
 
-	if err := fsutil.WriteFileAtomic(filepath.Join(sandboxRoot, MetadataFile), data, 0o644); err != nil {
+	if err := fsutil.WriteFileAtomicNoSync(filepath.Join(sandboxRoot, MetadataFile), data, 0o644); err != nil {
 		return fmt.Errorf("failed to write metadata: %w", err)
 	}
 

@@ -7,6 +7,13 @@ All notable changes to this project will be documented in this file.
 ### Added
 
 - `cpu_weight` in `[sandbox.resources]` lowers the sandbox's CPU priority against your other apps on bwrap. A sandbox that runs large task batches then leaves your desktop responsive while the CPU is busy, and still uses all of the CPU when nothing else needs it. Set `cpu_weight = "idle"` to run the sandbox only when your other apps leave the CPU free, which also keeps audio and other latency-sensitive apps from skipping under load (Linux 5.15 or newer). docker and krun warn and skip the setting. See [CPU priority](docs/configuration.md#cpu-priority).
+- `DEVSANDBOX_DEBUG=1` now prints how long each startup step took, on bwrap, docker and krun, so you can see what makes a launch slow. See [Debug Mode](docs/sandboxing.md#debug-mode).
+
+### Changed
+
+- Startup prints fewer lines. In proxy mode, the proxy address and a busy requested port now share one line, and the CA certificate path is no longer printed. See [CA Certificate](docs/proxy.md#ca-certificate) for where to find it. The Docker socket proxy warning is now one line.
+- Launches start faster, most of all in proxy mode and with resource limits. devsandbox now remembers that the host passed the firewall and systemd checks and skips them on later launches, until the next reboot, a change to the checked host binaries, or a devsandbox upgrade that changes the checked firewall rules. `devsandbox doctor` still runs every check live, and `devsandbox sandboxes prune` removes results from earlier boots. See [Pruning Sandboxes](docs/sandboxing.md#pruning-sandboxes).
+- New proxy CA certificates use an ECDSA P-256 key instead of RSA-4096. devsandbox creates the CA before the sandbox starts, and an RSA-4096 key took up to a second or more to generate, so the first proxy launch paused before the shell appeared. An ECDSA key generates almost instantly. With MITM enabled, the first request to each new host is also faster, because its certificate gets an ECDSA key too. An existing CA keeps working unchanged. If a tool cannot verify ECDSA certificates, set `proxy.ca_key_type = "rsa"` and remove the sandbox's `.ca` directory. See [Proxy CA Key Type](docs/configuration.md#proxy-ca-key-type).
 
 ### Fixed
 

@@ -56,7 +56,13 @@ type ToolWithSharedTmp interface {
 // NeedsSharedTmp reports whether any tool available on this host depends on the
 // shared temp directory.
 func NeedsSharedTmp(homeDir string) bool {
-	for _, t := range Available(homeDir) {
+	return AnyNeedsSharedTmp(Available(homeDir))
+}
+
+// AnyNeedsSharedTmp reports whether any tool in the already-discovered slice
+// depends on the shared temp directory, avoiding a redundant Available() scan.
+func AnyNeedsSharedTmp(avail []Tool) bool {
+	for _, t := range avail {
 		if _, ok := t.(ToolWithSharedTmp); ok {
 			return true
 		}
@@ -163,6 +169,16 @@ func sharedTmpSessionID(sandboxHome string) string {
 // reported through the logger instead: they waste disk, but refusing to launch
 // over them helps nobody.
 func prepareSharedTmp(homeDir, sandboxHome string, logger ErrorLogger) error {
+	return prepareSharedTmpWithBg(homeDir, sandboxHome, logger, nil)
+}
+
+// prepareSharedTmpWithBg is prepareSharedTmp with an optional async removal
+// callback. When bgRemove is non-nil and a cold start finds a non-empty shared
+// temp directory, the old directory is atomically renamed aside (same staged
+// naming as StageSharedTmpForRemoval) and recreated empty in O(1), handing the
+// recursive delete to bgRemove so sandbox launch is not blocked on wiping large
+// build/test temp trees. When bgRemove is nil, removal runs synchronously.
+func prepareSharedTmpWithBg(homeDir, sandboxHome string, logger ErrorLogger, bgRemove func(path string)) error {
 	if homeDir == "" || sandboxHome == "" {
 		return nil
 	}
@@ -189,11 +205,30 @@ func prepareSharedTmp(homeDir, sandboxHome string, logger ErrorLogger) error {
 		_, err := pruneStaleEntries(dir, time.Now().Add(-sharedTmpStaleAge))
 		errs = append(errs, err)
 	} else {
-		errs = append(errs, removeContents(dir))
+		if bgRemove != nil && dirHasEntries(dir) {
+			if staged, err := StageSharedTmpForRemoval(homeDir, sandboxHome); err == nil && staged != "" {
+				if mkErr := os.MkdirAll(dir, 0o700); mkErr != nil {
+					return fmt.Errorf("shared tmp: recreate %s: %w", dir, mkErr)
+				}
+				if chErr := os.Chmod(dir, 0o700); chErr != nil {
+					return fmt.Errorf("shared tmp: chmod %s: %w", dir, chErr)
+				}
+				bgRemove(staged)
+			} else {
+				errs = append(errs, err, removeContents(dir))
+			}
+		} else {
+			errs = append(errs, removeContents(dir))
+		}
 		// The pre-rename directory for this same sandbox home is dead the
 		// moment we run: no current devsandbox binds it.
-		if err := fsutil.RemoveAllForce(legacySharedTmpPath(homeDir, sandboxHome)); err != nil {
-			errs = append(errs, fmt.Errorf("shared tmp: remove legacy dir: %w", err))
+		legacy := legacySharedTmpPath(homeDir, sandboxHome)
+		if _, err := os.Stat(legacy); err == nil {
+			if bgRemove != nil {
+				bgRemove(legacy)
+			} else if err := fsutil.RemoveAllForce(legacy); err != nil {
+				errs = append(errs, fmt.Errorf("shared tmp: remove legacy dir: %w", err))
+			}
 		}
 	}
 	errs = append(errs, removeEmptyDir(filepath.Join(homeDir, legacySharedTmpRelPath)))
@@ -202,6 +237,17 @@ func prepareSharedTmp(homeDir, sandboxHome string, logger ErrorLogger) error {
 		logger.LogErrorf("tools", "shared tmp cleanup: %v", err)
 	}
 	return nil
+}
+
+// dirHasEntries reports whether dir contains at least one entry.
+func dirHasEntries(dir string) bool {
+	f, err := os.Open(dir)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = f.Close() }()
+	_, err = f.Readdirnames(1)
+	return err == nil
 }
 
 // hasLiveSiblingSession reports whether another devsandbox process is using this

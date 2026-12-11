@@ -2526,3 +2526,20 @@ func TestGenerateDefault_ShellWrappersExampleEnablesNothing(t *testing.T) {
 		t.Errorf("uncommented example commands = %v, want [bun node npm]", got)
 	}
 }
+
+func TestValidate_CAKeyType(t *testing.T) {
+	for _, v := range []string{"", CAKeyTypeECDSA, CAKeyTypeRSA} {
+		cfg := DefaultConfig()
+		cfg.Proxy.CAKeyType = v
+		if err := cfg.Validate(); err != nil {
+			t.Errorf("Validate() with proxy.ca_key_type=%q returned error: %v", v, err)
+		}
+	}
+	for _, v := range []string{"RSA", "ed25519", "rsa4096"} {
+		cfg := DefaultConfig()
+		cfg.Proxy.CAKeyType = v
+		if err := cfg.Validate(); err == nil {
+			t.Errorf("Validate() with proxy.ca_key_type=%q should return error", v)
+		}
+	}
+}

@@ -185,8 +185,9 @@ func (p *Portal) Setup(homeDir, sandboxHome string) error {
 	// The destination is inside the sandbox home, which is bound read-write
 	// into the sandbox: a previous session can leave a symlink here pointing
 	// at a host file, and os.WriteFile would follow it and truncate that file.
-	// WriteFileAtomic renames a fresh inode over the link instead.
-	return fsutil.WriteFileAtomic(infoPath, []byte(flatpakInfoContent), 0o644)
+	// WriteFileAtomicIfChanged renames a fresh inode over any symlink and skips
+	// rewriting when the regular file already holds identical bytes.
+	return fsutil.WriteFileAtomicIfChanged(infoPath, []byte(flatpakInfoContent), 0o644)
 }
 
 func (p *Portal) Bindings(homeDir, sandboxHome string) []Binding {
@@ -309,9 +310,13 @@ func dbusSocketPath(addr string) string {
 }
 
 // waitForSocket polls for a unix socket to appear, up to timeout.
+// Starts with a 1ms backoff and doubles up to 25ms so a fast xdg-dbus-proxy
+// startup (~1-2ms) is observed immediately without a fixed 50ms stall.
 func waitForSocket(path string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
+	backoff := time.Millisecond
+	const maxBackoff = 25 * time.Millisecond
+	for {
 		if _, err := os.Stat(path); err == nil {
 			conn, err := net.DialTimeout("unix", path, 500*time.Millisecond)
 			if err == nil {
@@ -319,7 +324,14 @@ func waitForSocket(path string, timeout time.Duration) error {
 				return nil
 			}
 		}
-		time.Sleep(50 * time.Millisecond)
+		remaining := time.Until(deadline)
+		if remaining <= 0 {
+			return fmt.Errorf("timeout waiting for %s", path)
+		}
+		sleep := min(backoff, remaining)
+		time.Sleep(sleep)
+		if backoff < maxBackoff {
+			backoff = min(backoff*2, maxBackoff)
+		}
 	}
-	return fmt.Errorf("timeout waiting for %s", path)
 }

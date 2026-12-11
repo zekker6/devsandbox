@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"bytes"
 	"fmt"
 	"io/fs"
 	"os"
@@ -27,6 +28,31 @@ import (
 // The temporary file is removed on every failure path, so a failed write leaves
 // nothing behind for a listing to trip over.
 func WriteFileAtomic(path string, data []byte, perm fs.FileMode) error {
+	return writeFileAtomic(path, data, perm, true)
+}
+
+// WriteFileAtomicNoSync writes data atomically via a temporary file and rename
+// without calling fsync. Use this for per-launch regenerated files where atomic
+// visibility and symlink replacement are required, but power-loss durability is
+// not.
+func WriteFileAtomicNoSync(path string, data []byte, perm fs.FileMode) error {
+	return writeFileAtomic(path, data, perm, false)
+}
+
+// WriteFileAtomicIfChanged writes data atomically (without fsync) only when
+// path is absent, not a regular file (including symlinks), has different
+// permissions, or holds different content. Using os.Lstat guarantees a planted
+// symlink is never skipped or followed — it is always replaced by a fresh inode.
+func WriteFileAtomicIfChanged(path string, data []byte, perm fs.FileMode) error {
+	if fi, err := os.Lstat(path); err == nil && fi.Mode().IsRegular() && fi.Mode().Perm() == perm && fi.Size() == int64(len(data)) {
+		if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
+			return nil
+		}
+	}
+	return writeFileAtomic(path, data, perm, false)
+}
+
+func writeFileAtomic(path string, data []byte, perm fs.FileMode, sync bool) error {
 	dir, name := filepath.Split(path)
 	if dir == "" {
 		dir = "."
@@ -38,7 +64,7 @@ func WriteFileAtomic(path string, data []byte, perm fs.FileMode) error {
 	}
 	tmpPath := tmp.Name()
 
-	if err := writeAndSync(tmp, data, perm); err != nil {
+	if err := writeTmp(tmp, data, perm, sync); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("write %s: %w", path, err)
@@ -54,17 +80,20 @@ func WriteFileAtomic(path string, data []byte, perm fs.FileMode) error {
 	return nil
 }
 
-// writeAndSync sets the mode, writes the content and flushes it.
+// writeTmp sets the mode, writes the content and optionally fsyncs it.
 //
 // The mode is set on the descriptor rather than left to CreateTemp's 0600: the
 // temporary file becomes the real one, so it has to carry the caller's permissions
 // before the rename, not after it.
-func writeAndSync(f *os.File, data []byte, perm fs.FileMode) error {
+func writeTmp(f *os.File, data []byte, perm fs.FileMode, sync bool) error {
 	if err := f.Chmod(perm); err != nil {
 		return err
 	}
 	if _, err := f.Write(data); err != nil {
 		return err
 	}
-	return f.Sync()
+	if sync {
+		return f.Sync()
+	}
+	return nil
 }

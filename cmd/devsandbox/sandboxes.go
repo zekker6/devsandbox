@@ -152,7 +152,8 @@ other selector (--keep, --older-than, --all) to orphaned sandboxes only.
 
 prune also reports every location devsandbox writes state to on the host -
 egress markers, session records, herdr pane records, the wrapper log,
-interrupted removals, orphaned shared temp directories - and reclaims the ones
+interrupted removals, orphaned shared temp directories, probe caches - and
+reclaims the ones
 whose owner is gone, plus the shared temp directory of each sandbox that
 remains. Those sweeps run even when there is nothing to prune, and are not
 behind the confirmation prompt, which gates removing sandboxes only. --keep and

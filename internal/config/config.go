@@ -89,6 +89,12 @@ type ProxyConfig struct {
 	// Default: true (nil = enabled).
 	MITM *bool `toml:"mitm"`
 
+	// CAKeyType selects the key algorithm of a newly created proxy CA and of
+	// the leaf certificates it signs: "ecdsa" (P-256, the default) or "rsa"
+	// (RSA-4096 CA, RSA-2048 leaves) for TLS clients that cannot verify ECDSA.
+	// A sandbox that already has a CA keeps it whatever this says.
+	CAKeyType string `toml:"ca_key_type"`
+
 	// Port is the default proxy server port.
 	Port int `toml:"port"`
 
@@ -148,6 +154,12 @@ func (p ProxyConfig) IsEnabled() bool {
 	}
 	return *p.Enabled
 }
+
+// Proxy CA key algorithms accepted by proxy.ca_key_type.
+const (
+	CAKeyTypeECDSA = "ecdsa"
+	CAKeyTypeRSA   = "rsa"
+)
 
 // IsMITMEnabled returns whether MITM is enabled (defaults to true).
 func (p ProxyConfig) IsMITMEnabled() bool {
@@ -832,6 +844,10 @@ func (c *Config) Validate() error {
 	}
 
 	// Validate proxy port
+	if c.Proxy.CAKeyType != "" && c.Proxy.CAKeyType != CAKeyTypeECDSA && c.Proxy.CAKeyType != CAKeyTypeRSA {
+		return fmt.Errorf("proxy.ca_key_type must be %q or %q, got %q", CAKeyTypeECDSA, CAKeyTypeRSA, c.Proxy.CAKeyType)
+	}
+
 	if c.Proxy.Port != 0 {
 		if c.Proxy.Port < MinPort || c.Proxy.Port > MaxPort {
 			return fmt.Errorf("proxy.port must be between %d and %d, got %d", MinPort, MaxPort, c.Proxy.Port)
@@ -1267,6 +1283,11 @@ port = 8080
 # Disabling MITM means credential injection, content redaction, and request filtering
 # will not work for HTTPS traffic - only for plain HTTP.
 # mitm = true
+
+# Key algorithm for a newly created proxy CA: "ecdsa" (default) or "rsa".
+# Use "rsa" only for a tool that cannot verify ECDSA certificates. A sandbox that
+# already has a CA keeps it; remove its .ca directory to generate a new one.
+# ca_key_type = "ecdsa"
 
 # Bytes of each request/response body recorded in the proxy request log
 # (default: 262144). The body itself is always forwarded whole; only the

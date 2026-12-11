@@ -12,7 +12,8 @@
 //
 // This package imports the owning packages (internal/sandbox,
 // internal/sandbox/tools, internal/session, internal/egress,
-// internal/herdrstate, internal/logrotate, internal/notice, internal/proxy).
+// internal/herdrstate, internal/logrotate, internal/notice,
+// internal/probecache, internal/proxy).
 // The owners must never import internal/reclaim: every Sweep is a plain
 // function with plain arguments, so no owner needs the Location type, and that
 // is what keeps the catalogue free of cycles. Nothing outside cmd/ imports
@@ -50,6 +51,7 @@ import (
 	"devsandbox/internal/herdrstate"
 	"devsandbox/internal/logrotate"
 	"devsandbox/internal/notice"
+	"devsandbox/internal/probecache"
 	"devsandbox/internal/proxy"
 	"devsandbox/internal/sandbox"
 	"devsandbox/internal/sandbox/tools"
@@ -211,6 +213,16 @@ var catalogue = []Location{
 		Name:  "shared temp owners",
 		Path:  func(t Target) string { return tools.SharedTmpOwnerRoot(t.HomeDir) },
 		Sweep: func(t Target) (int, error) { return tools.SweepSharedTmpOwners(t.HomeDir) },
+	},
+	// Probe caches: one JSON file per host-capability probe a launch may skip
+	// (the egress lockdown probe, the systemd scope probe), each recording the
+	// boot it was taken on. That boot is the owner: an entry from another boot
+	// is never a hit again, so it goes on sight. Nothing goes while the
+	// current boot id is unreadable.
+	{
+		Name:  "probe caches",
+		Path:  func(t Target) string { return probecache.Dir(t.HomeDir) },
+		Sweep: func(t Target) (int, error) { return probecache.Sweep(probecache.Dir(t.HomeDir)) },
 	},
 	// 7. Run directories: one socket directory per running devsandbox process,
 	// named by pid. Swept on every launch by cleanupStaleRunDirs before any

@@ -434,8 +434,8 @@ set rather than selecting on its own, so it combines with `--keep`, `--older-tha
 `prune` already removes only orphaned sandboxes.
 
 `prune` is also where devsandbox reclaims the state it keeps outside the sandboxes themselves. It
-sweeps every location it writes on the host - the egress markers, session records and herdr pane
-records under `~/.local/state/devsandbox/`, the wrapper log, the sandbox trees a killed `--rm`
+sweeps every location it writes on the host - the egress markers, session records, herdr pane
+records and probe caches under `~/.local/state/devsandbox/`, the wrapper log, the sandbox trees a killed `--rm`
 teardown stranded, and the shared `$TMPDIR` directories under `~/.cache/devsandbox/tmp/` whose
 sandbox is gone - and then, for each sandbox that is left, the shared temp directory that sandbox
 still owns. Each location is reported with what it holds and how much it reclaimed; the locations
@@ -444,7 +444,7 @@ reported without being swept.
 
 Those sweeps are not behind the confirmation prompt, which stays what it is: a gate on removing
 sandboxes. They delete only state whose owner is provably gone - a dead process id, a sandbox that
-no longer exists - or that has aged past the location's own limit, and the launch path already
+no longer exists, a host check recorded before the last reboot - or that has aged past the location's own limit, and the launch path already
 performs the equivalent sweeps without asking. They also run before the `No sandboxes found.` and
 `No sandboxes to prune.` returns, so a host with nothing to prune still gets its state reclaimed.
 `--keep` and `--older-than` select **sandboxes** only: each location's rule is a correctness
@@ -596,7 +596,7 @@ This verifies:
 ### Debug Mode
 
 ```bash
-# Show bwrap arguments
+# Show bwrap arguments and startup timing
 DEVSANDBOX_DEBUG=1 devsandbox
 
 # Keep wrapper diagnostics on stderr while the child owns the terminal
@@ -612,7 +612,8 @@ so you can watch a running sandbox without tailing the log. The log is rotated w
 8 MiB and three files are kept (`wrapper.log`, `wrapper.log.1`, `wrapper.log.2`), so it is
 bounded without you having to clear it. `DEVSANDBOX_DEBUG=1` implies it and adds
 the bwrap arguments, with private proxy arguments omitted from stderr, the wrapper log and audit
-receivers, and a [per-request proxy trace](proxy.md#debugging-the-requestresponse-lifecycle).
+receivers, a startup timing summary that shows how long each launch step took on every backend,
+and a [per-request proxy trace](proxy.md#debugging-the-requestresponse-lifecycle).
 
 ### Common Issues
 

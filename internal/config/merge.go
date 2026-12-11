@@ -37,6 +37,9 @@ func mergeConfigs(base, overlay *Config) *Config {
 	if overlay.Proxy.MaxLogBodyBytes != nil {
 		result.Proxy.MaxLogBodyBytes = overlay.Proxy.MaxLogBodyBytes
 	}
+	if overlay.Proxy.CAKeyType != "" {
+		result.Proxy.CAKeyType = overlay.Proxy.CAKeyType
+	}
 
 	// Proxy extra env vars: prepend overlay (higher priority)
 	if len(overlay.Proxy.ExtraEnv) > 0 {

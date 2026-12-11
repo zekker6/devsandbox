@@ -66,6 +66,28 @@ type Builder struct {
 	warnedHiddenDirs map[string]bool
 	// secretEnv holds the --setenv pairs kept out of args; see SetSecretEnv.
 	secretEnv []secretEnvEntry
+	// Cached per-Builder discovery results so repeated passes (AddTools,
+	// AddEnvironment, custom mount passes) do not re-scan PATH or re-glob disk.
+	availTools           []tools.Tool
+	availToolsLoaded     bool
+	expandedMounts       map[string]mounts.Rule
+	expandedMountsLoaded bool
+}
+
+func (b *Builder) availableTools() []tools.Tool {
+	if !b.availToolsLoaded {
+		b.availTools = tools.Available(b.cfg.HomeDir)
+		b.availToolsLoaded = true
+	}
+	return b.availTools
+}
+
+func (b *Builder) expandedCustomMounts() map[string]mounts.Rule {
+	if !b.expandedMountsLoaded {
+		b.expandedMounts = b.cfg.MountsConfig.ExpandedPaths()
+		b.expandedMountsLoaded = true
+	}
+	return b.expandedMounts
 }
 
 type secretEnvEntry struct {
@@ -616,16 +638,17 @@ func (b *Builder) AddSandboxHome() *Builder {
 func (b *Builder) AddTools() *Builder {
 	home := b.cfg.HomeDir
 	sandboxHome := b.cfg.SandboxHome
+	avail := b.availableTools()
 
 	// Configure tools that support it
-	for _, tool := range tools.Available(home) {
+	for _, tool := range avail {
 		if configurable, ok := tool.(tools.ToolWithConfig); ok {
 			b.configureTool(configurable, tool.Name())
 		}
 	}
 
 	// Run setup for tools that need it (e.g., generate safe gitconfig, starship config)
-	for _, tool := range tools.Available(home) {
+	for _, tool := range avail {
 		if setup, ok := tool.(tools.ToolWithSetup); ok {
 			if err := setup.Setup(home, sandboxHome); err != nil {
 				b.err = fmt.Errorf("tool setup failed for %s: %w", tool.Name(), err)
@@ -639,7 +662,7 @@ func (b *Builder) AddTools() *Builder {
 	// may depend on it, and mounting the same destination twice is a builder
 	// panic.
 	sharedTmpApplied := false
-	for _, tool := range tools.Available(home) {
+	for _, tool := range avail {
 		toolMountMode := config.ToolMountMode(b.cfg.ToolsConfig, tool.Name())
 		if toolMountMode == "disabled" {
 			continue // Skip all bindings for this tool
@@ -838,7 +861,7 @@ func (b *Builder) AddCustomMounts() *Builder {
 
 	// Get all expanded paths with their rules
 	outside := make(map[string]mounts.Rule)
-	for path, rule := range engine.ExpandedPaths() {
+	for path, rule := range b.expandedCustomMounts() {
 		// Skip paths inside project directory - they're handled in AddProjectBindings()
 		// Skip paths inside home directory - they're handled in AddHomeCustomMounts()
 		if b.isInsideProject(path) || b.isInsideHome(path) {
@@ -867,7 +890,7 @@ func (b *Builder) AddHomeCustomMounts() *Builder {
 	}
 
 	insideHome := make(map[string]mounts.Rule)
-	for path, rule := range engine.ExpandedPaths() {
+	for path, rule := range b.expandedCustomMounts() {
 		// Only include paths inside home that are NOT inside the project
 		if b.isInsideHome(path) && !b.isInsideProject(path) {
 			insideHome[path] = rule
@@ -1208,7 +1231,7 @@ func (b *Builder) applyProjectCustomMounts() {
 	expandedPaths := make(map[string]mounts.Rule)
 
 	// Source 1: Absolute paths inside the project
-	globalPaths := engine.ExpandedPaths()
+	globalPaths := b.expandedCustomMounts()
 	for path, rule := range globalPaths {
 		if b.isInsideProject(path) {
 			expandedPaths[path] = rule
@@ -1269,12 +1292,13 @@ func (b *Builder) AddEnvironment() *Builder {
 
 	// Add environment from all available tools, plus the $TMPDIR export owned
 	// by the shared temp directory when any tool depends on it.
-	if tools.NeedsSharedTmp(home) {
+	avail := b.availableTools()
+	if tools.AnyNeedsSharedTmp(avail) {
 		for _, env := range tools.SharedTmpEnv(home, sandboxHome) {
 			b.SetEnv(env.Name, env.Value)
 		}
 	}
-	for _, tool := range tools.Available(home) {
+	for _, tool := range avail {
 		for _, env := range tool.Environment(home, sandboxHome) {
 			if env.FromHost {
 				b.SetEnvIfSet(env.Name)

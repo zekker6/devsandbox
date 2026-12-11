@@ -141,5 +141,5 @@ PROMPT='$(devsandbox_prompt_info)'"$PROMPT"
 	// into the sandbox: a previous session can leave a symlink here pointing
 	// at a host file, and os.WriteFile would follow it and truncate that file.
 	// WriteFileAtomic renames a fresh inode over the link instead.
-	return fsutil.WriteFileAtomic(pluginFile, []byte(pluginContent), 0o644)
+	return fsutil.WriteFileAtomicIfChanged(pluginFile, []byte(pluginContent), 0o644)
 }

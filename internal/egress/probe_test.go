@@ -49,12 +49,18 @@ func TestProbeScript(t *testing.T) {
 	if lines[0] != "set -e" {
 		t.Errorf("probe script does not start fail-closed: %q", lines[0])
 	}
-	if got := len(lines) - 1; got != len(want) {
-		t.Fatalf("probe script has %d rule lines, want the full set of %d:\n%s", got, len(want), script)
+	if !strings.HasPrefix(lines[1], "'/usr/sbin/nft' '-f' '-' <<'DEVSANDBOX_NFT'") {
+		t.Errorf("probe script should batch nft via -f -, got %q", lines[1])
+	}
+	// Body lines sit between the heredoc opener (line 1) and delimiter (last line).
+	bodyLines := lines[2 : len(lines)-1]
+	if len(bodyLines) != len(want) {
+		t.Fatalf("probe script has %d rule lines, want the full set of %d:\n%s", len(bodyLines), len(want), script)
 	}
 	for i, cmd := range want {
-		if lines[i+1] != quoteArgv(cmd) {
-			t.Errorf("rule %d = %q, want %q", i, lines[i+1], quoteArgv(cmd))
+		wantLine := strings.Join(cmd[1:], " ")
+		if bodyLines[i] != wantLine {
+			t.Errorf("rule %d = %q, want %q", i, bodyLines[i], wantLine)
 		}
 	}
 	if strings.Contains(script, "route") {

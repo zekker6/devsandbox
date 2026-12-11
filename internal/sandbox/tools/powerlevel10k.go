@@ -153,5 +153,5 @@ fi
 	// into the sandbox: a previous session can leave a symlink here pointing
 	// at a host file, and os.WriteFile would follow it and truncate that file.
 	// WriteFileAtomic renames a fresh inode over the link instead.
-	return fsutil.WriteFileAtomic(sandboxP10k, []byte(modified), 0o644)
+	return fsutil.WriteFileAtomicIfChanged(sandboxP10k, []byte(modified), 0o644)
 }

@@ -57,7 +57,14 @@ func waitForSandboxChildPID(parentPID int, timeout time.Duration) (int, error) {
 	}
 
 	path := fmt.Sprintf("/proc/%d/task/%d/children", parentPID, parentPID)
-	const pollInterval = 10 * time.Millisecond
+	pollInterval := time.Millisecond
+	const maxPollInterval = 10 * time.Millisecond
+	nextSleep := func() {
+		time.Sleep(pollInterval)
+		if pollInterval < maxPollInterval {
+			pollInterval = min(pollInterval*2, maxPollInterval)
+		}
+	}
 	deadline := time.Now().Add(timeout)
 
 	var lastReadErr error
@@ -66,7 +73,7 @@ func waitForSandboxChildPID(parentPID int, timeout time.Duration) (int, error) {
 		data, err := os.ReadFile(path)
 		if err != nil {
 			lastReadErr = err
-			time.Sleep(pollInterval)
+			nextSleep()
 			continue
 		}
 		var children []int
@@ -88,7 +95,7 @@ func waitForSandboxChildPID(parentPID int, timeout time.Duration) (int, error) {
 		if processExited(parentPID) {
 			return 0, fmt.Errorf("process %d exited without a visible child; the sandbox either failed to start or finished before it could be observed", parentPID)
 		}
-		time.Sleep(pollInterval)
+		nextSleep()
 	}
 
 	if lastReadErr != nil {

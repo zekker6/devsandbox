@@ -16,9 +16,14 @@ import (
 //
 // If path does not exist, it returns nil, matching os.RemoveAll.
 func RemoveAllForce(path string) error {
-	// First pass: make every directory writable so unlinkat can remove its
-	// children. Walk errors are tolerated here — the subsequent RemoveAll will
-	// surface any real failure with full context.
+	// Fast path: most trees have normal writable directory permissions, so
+	// os.RemoveAll succeeds in a single traversal without a pre-walk chmod pass.
+	if err := os.RemoveAll(path); err == nil {
+		return nil
+	}
+	// Fallback: make every remaining directory writable so unlinkat can remove
+	// its children (e.g., Go module cache 0555 directories). Walk errors are
+	// tolerated here — the subsequent RemoveAll surfaces any real failure.
 	_ = filepath.WalkDir(path, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return nil

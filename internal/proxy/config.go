@@ -30,6 +30,10 @@ const (
 type Config struct {
 	Enabled bool
 	MITM    bool // When false, CONNECT requests are tunneled without TLS interception. Default: true.
+	// CAKeyType is config.CAKeyTypeECDSA or config.CAKeyTypeRSA for a CA this
+	// launch creates; empty means ECDSA. An existing CA is kept whatever its
+	// type, and an explicit value it does not match is reported as not applied.
+	CAKeyType string
 	// AuthToken is the per-session credential every client must present as
 	// Proxy-Authorization: Basic base64(proxyenv.AuthUser + ":" + AuthToken).
 	// The listener is reachable by every local process - other users, a

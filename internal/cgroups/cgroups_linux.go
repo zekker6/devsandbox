@@ -86,7 +86,7 @@ func Preflight(l Limits) error {
 // probeScope is the live check that the user manager will accept a scope
 // carrying these properties. It is a variable so tests can exercise Preflight
 // without talking to a real bus.
-var probeScope = runScopeProbe
+var probeScope = runScopeProbeCached
 
 // scopeProbeTimeout bounds the probe's D-Bus round trip, so an unresponsive
 // user manager surfaces as a preflight error rather than a hung launch. It is a

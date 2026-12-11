@@ -2,13 +2,21 @@ package proxy
 
 import (
 	"bytes"
+	"crypto/ecdsa"
+	"crypto/rand"
+	"crypto/rsa"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
+	"math/big"
 	"os"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"devsandbox/internal/config"
 )
 
 func TestCreateCA(t *testing.T) {
@@ -324,5 +332,136 @@ func TestEnsureCADir(t *testing.T) {
 
 	if info.Mode().Perm() != 0o700 {
 		t.Errorf("CA dir has wrong permissions: %o", info.Mode().Perm())
+	}
+}
+
+func TestCreateCA_UsesECDSA(t *testing.T) {
+	cfg := NewConfig(t.TempDir(), DefaultProxyPort)
+	ca, err := CreateCA(cfg)
+	if err != nil {
+		t.Fatalf("CreateCA: %v", err)
+	}
+	if _, ok := ca.PrivateKey.(*ecdsa.PrivateKey); !ok {
+		t.Errorf("CA.PrivateKey type = %T, want *ecdsa.PrivateKey", ca.PrivateKey)
+	}
+}
+
+func TestLoadCA_LegacyRSAKey(t *testing.T) {
+	cfg := NewConfig(t.TempDir(), DefaultProxyPort)
+	if err := cfg.EnsureCADir(); err != nil {
+		t.Fatal(err)
+	}
+
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "Legacy RSA CA"},
+		NotBefore:             time.Now().Add(-time.Hour),
+		NotAfter:              time.Now().Add(time.Hour),
+		KeyUsage:              x509.KeyUsageCertSign,
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "RSA PRIVATE KEY", Bytes: x509.MarshalPKCS1PrivateKey(key)})
+	if err := os.WriteFile(cfg.CACertPath, certPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(cfg.CAKeyPath, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	ca, err := LoadCA(cfg)
+	if err != nil {
+		t.Fatalf("LoadCA failed on legacy RSA key: %v", err)
+	}
+	if _, ok := ca.PrivateKey.(*rsa.PrivateKey); !ok {
+		t.Errorf("loaded legacy key type = %T, want *rsa.PrivateKey", ca.PrivateKey)
+	}
+}
+
+func TestCAKeyType_RSA(t *testing.T) {
+	cfg := NewConfig(t.TempDir(), DefaultProxyPort)
+	cfg.CAKeyType = config.CAKeyTypeRSA
+	ca, err := CreateCA(cfg)
+	if err != nil {
+		t.Fatalf("CreateCA: %v", err)
+	}
+	key, ok := ca.PrivateKey.(*rsa.PrivateKey)
+	if !ok {
+		t.Fatalf("CA.PrivateKey type = %T, want *rsa.PrivateKey", ca.PrivateKey)
+	}
+	if key.N.BitLen() != caRSAKeyBits {
+		t.Errorf("CA key size = %d, want %d", key.N.BitLen(), caRSAKeyBits)
+	}
+
+	loaded, err := LoadCA(cfg)
+	if err != nil {
+		t.Fatalf("LoadCA on an RSA CA: %v", err)
+	}
+	if _, ok := loaded.PrivateKey.(*rsa.PrivateKey); !ok {
+		t.Errorf("loaded key type = %T, want *rsa.PrivateKey", loaded.PrivateKey)
+	}
+
+	certPEM, keyPEM, err := ca.SignCertificate("example.com")
+	if err != nil {
+		t.Fatalf("SignCertificate: %v", err)
+	}
+	if block, _ := pem.Decode(keyPEM); block == nil || block.Type != "RSA PRIVATE KEY" {
+		t.Errorf("leaf key PEM is not an RSA key")
+	}
+	block, _ := pem.Decode(certPEM)
+	if block == nil {
+		t.Fatal("leaf certificate PEM did not decode")
+	}
+	leaf, err := x509.ParseCertificate(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if leaf.PublicKeyAlgorithm != x509.RSA {
+		t.Errorf("leaf public key algorithm = %v, want RSA", leaf.PublicKeyAlgorithm)
+	}
+}
+
+func TestSignCertificate_ECDSACAIssuesECDSALeaf(t *testing.T) {
+	ca, err := CreateCA(NewConfig(t.TempDir(), DefaultProxyPort))
+	if err != nil {
+		t.Fatalf("CreateCA: %v", err)
+	}
+	_, keyPEM, err := ca.SignCertificate("example.com")
+	if err != nil {
+		t.Fatalf("SignCertificate: %v", err)
+	}
+	if block, _ := pem.Decode(keyPEM); block == nil || block.Type != "EC PRIVATE KEY" {
+		t.Errorf("leaf key PEM is not an ECDSA key")
+	}
+}
+
+// A configured key type the existing CA does not match must not replace it:
+// a concurrent session of the project still trusts the existing CA.
+func TestLoadOrCreateCA_KeepsExistingCAOfOtherType(t *testing.T) {
+	cfg := NewConfig(t.TempDir(), DefaultProxyPort)
+	first, err := LoadOrCreateCA(cfg)
+	if err != nil {
+		t.Fatalf("LoadOrCreateCA: %v", err)
+	}
+
+	cfg.CAKeyType = config.CAKeyTypeRSA
+	second, err := LoadOrCreateCA(cfg)
+	if err != nil {
+		t.Fatalf("LoadOrCreateCA with ca_key_type=rsa: %v", err)
+	}
+	if !bytes.Equal(first.CertPEM, second.CertPEM) {
+		t.Error("existing CA was replaced")
+	}
+	if _, ok := second.PrivateKey.(*ecdsa.PrivateKey); !ok {
+		t.Errorf("CA key type = %T, want the existing *ecdsa.PrivateKey", second.PrivateKey)
 	}
 }

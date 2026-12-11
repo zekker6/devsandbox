@@ -73,8 +73,10 @@ func buildFishCommand(cfg *Config, args []string) []string {
 
 	if len(args) == 0 {
 		greeting := fmt.Sprintf(`set -gx fish_greeting "🔒 Sandbox: %s | .env blocked | No SSH/git push"`, escapeForFishDoubleQuote(cfg.ProjectName))
-		fishInit := miseActivation + "; " + greeting + "; exec fish"
-		return []string{cfg.ShellPath, "-c", fishInit}
+		// Use -C (--init-command) so interactive fish starts once instead of
+		// loading config.fish twice via `fish -c "...; exec fish"`.
+		fishInit := miseActivation + "; " + greeting
+		return []string{cfg.ShellPath, "-C", fishInit}
 	}
 
 	cmdString := shellJoinArgs(args, cfg.Shell)

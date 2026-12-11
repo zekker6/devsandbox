@@ -24,8 +24,8 @@ func TestBuildShellCommand_Fish_Interactive(t *testing.T) {
 		t.Errorf("Expected fish shell, got %s", cmd[0])
 	}
 
-	if cmd[1] != "-c" {
-		t.Errorf("Expected -c flag, got %s", cmd[1])
+	if cmd[1] != "-C" {
+		t.Errorf("Expected -C flag, got %s", cmd[1])
 	}
 
 	if !strings.Contains(cmd[2], "mise activate fish") {
@@ -36,8 +36,8 @@ func TestBuildShellCommand_Fish_Interactive(t *testing.T) {
 		t.Error("Expected fish_greeting in interactive mode")
 	}
 
-	if !strings.Contains(cmd[2], "exec fish") {
-		t.Error("Expected exec fish in interactive mode")
+	if strings.Contains(cmd[2], "exec fish") {
+		t.Error("Should use single fish -C invocation without double exec fish")
 	}
 }
 
@@ -50,12 +50,18 @@ func TestBuildShellCommand_Fish_SingleCommand(t *testing.T) {
 
 	cmd := BuildShellCommand(cfg, []string{"npm", "install"})
 
+	// No --no-config: a command must see the PATH and variables the user's
+	// fish config sets, as an interactive shell does.
 	if len(cmd) != 3 {
 		t.Fatalf("Expected 3 elements, got %d: %v", len(cmd), cmd)
 	}
 
 	if cmd[0] != "/usr/bin/fish" {
 		t.Errorf("Expected fish shell, got %s", cmd[0])
+	}
+
+	if cmd[1] != "-c" {
+		t.Errorf("Expected -c flag, got %s", cmd[1])
 	}
 
 	if !strings.Contains(cmd[2], "mise activate fish") {
@@ -88,15 +94,16 @@ func TestBuildShellCommand_Bash_Interactive(t *testing.T) {
 		t.Errorf("Expected bash shell, got %s", cmd[0])
 	}
 
-	if !strings.Contains(cmd[2], "mise activate bash") {
+	script := cmd[len(cmd)-1]
+	if !strings.Contains(script, "mise activate bash") {
 		t.Error("Expected mise activation in command")
 	}
 
-	if !strings.Contains(cmd[2], "PS1=") {
+	if !strings.Contains(script, "PS1=") {
 		t.Error("Expected PS1 prompt in interactive mode")
 	}
 
-	if !strings.Contains(cmd[2], "exec bash") {
+	if !strings.Contains(script, "exec bash") {
 		t.Error("Expected exec bash in interactive mode")
 	}
 }
@@ -114,11 +121,12 @@ func TestBuildShellCommand_Bash_SingleCommand(t *testing.T) {
 		t.Errorf("Expected bash shell, got %s", cmd[0])
 	}
 
-	if !strings.Contains(cmd[2], "mise activate bash") {
+	script := cmd[len(cmd)-1]
+	if !strings.Contains(script, "mise activate bash") {
 		t.Error("Expected mise activation in command")
 	}
 
-	if !strings.Contains(cmd[2], "npm install") {
+	if !strings.Contains(script, "npm install") {
 		t.Error("Expected 'npm install' in command")
 	}
 }
@@ -140,15 +148,16 @@ func TestBuildShellCommand_Zsh_Interactive(t *testing.T) {
 		t.Errorf("Expected zsh shell, got %s", cmd[0])
 	}
 
-	if !strings.Contains(cmd[2], "mise activate zsh") {
+	script := cmd[len(cmd)-1]
+	if !strings.Contains(script, "mise activate zsh") {
 		t.Error("Expected mise activation in command")
 	}
 
-	if !strings.Contains(cmd[2], "PROMPT=") {
+	if !strings.Contains(script, "PROMPT=") {
 		t.Error("Expected PROMPT in interactive mode")
 	}
 
-	if !strings.Contains(cmd[2], "exec zsh") {
+	if !strings.Contains(script, "exec zsh") {
 		t.Error("Expected exec zsh in interactive mode")
 	}
 }
@@ -166,11 +175,12 @@ func TestBuildShellCommand_Zsh_SingleCommand(t *testing.T) {
 		t.Errorf("Expected zsh shell, got %s", cmd[0])
 	}
 
-	if !strings.Contains(cmd[2], "mise activate zsh") {
+	script := cmd[len(cmd)-1]
+	if !strings.Contains(script, "mise activate zsh") {
 		t.Error("Expected mise activation in command")
 	}
 
-	if !strings.Contains(cmd[2], "npm install") {
+	if !strings.Contains(script, "npm install") {
 		t.Error("Expected 'npm install' in command")
 	}
 }
@@ -291,12 +301,13 @@ func TestBuildShellCommand_ProjectNameEscaping(t *testing.T) {
 			ShellPath:   "/bin/bash",
 		}
 		cmd := BuildShellCommand(cfg, []string{})
+		script := cmd[len(cmd)-1]
 		// $ and " must be escaped in the output
-		if !strings.Contains(cmd[2], `\$(whoami)`) {
-			t.Errorf("bash prompt missing escaped $: %s", cmd[2])
+		if !strings.Contains(script, `\$(whoami)`) {
+			t.Errorf("bash prompt missing escaped $: %s", script)
 		}
-		if !strings.Contains(cmd[2], `\"`) {
-			t.Errorf("bash prompt missing escaped quote: %s", cmd[2])
+		if !strings.Contains(script, `\"`) {
+			t.Errorf("bash prompt missing escaped quote: %s", script)
 		}
 	})
 
@@ -307,8 +318,9 @@ func TestBuildShellCommand_ProjectNameEscaping(t *testing.T) {
 			ShellPath:   "/bin/bash",
 		}
 		cmd := BuildShellCommand(cfg, []string{})
-		if !strings.Contains(cmd[2], "\\`id\\`") {
-			t.Errorf("bash prompt missing escaped backticks: %s", cmd[2])
+		script := cmd[len(cmd)-1]
+		if !strings.Contains(script, "\\`id\\`") {
+			t.Errorf("bash prompt missing escaped backticks: %s", script)
 		}
 	})
 
@@ -319,11 +331,12 @@ func TestBuildShellCommand_ProjectNameEscaping(t *testing.T) {
 			ShellPath:   "/usr/bin/zsh",
 		}
 		cmd := BuildShellCommand(cfg, []string{})
-		if !strings.Contains(cmd[2], `\$(whoami)`) {
-			t.Errorf("zsh prompt missing escaped $: %s", cmd[2])
+		script := cmd[len(cmd)-1]
+		if !strings.Contains(script, `\$(whoami)`) {
+			t.Errorf("zsh prompt missing escaped $: %s", script)
 		}
-		if !strings.Contains(cmd[2], `\"`) {
-			t.Errorf("zsh prompt missing escaped quote: %s", cmd[2])
+		if !strings.Contains(script, `\"`) {
+			t.Errorf("zsh prompt missing escaped quote: %s", script)
 		}
 	})
 
@@ -334,11 +347,12 @@ func TestBuildShellCommand_ProjectNameEscaping(t *testing.T) {
 			ShellPath:   "/usr/bin/fish",
 		}
 		cmd := BuildShellCommand(cfg, []string{})
-		if !strings.Contains(cmd[2], `\$(whoami)`) {
-			t.Errorf("fish greeting missing escaped $: %s", cmd[2])
+		script := cmd[len(cmd)-1]
+		if !strings.Contains(script, `\$(whoami)`) {
+			t.Errorf("fish greeting missing escaped $: %s", script)
 		}
-		if !strings.Contains(cmd[2], `\"`) {
-			t.Errorf("fish greeting missing escaped quote: %s", cmd[2])
+		if !strings.Contains(script, `\"`) {
+			t.Errorf("fish greeting missing escaped quote: %s", script)
 		}
 	})
 }
@@ -478,7 +492,8 @@ func TestBuildShellCommand_QuotedArgs(t *testing.T) {
 	}
 
 	// The command should contain the properly quoted message
-	if !strings.Contains(cmd[2], "'test commit message'") {
-		t.Errorf("Expected quoted message in command, got: %s", cmd[2])
+	script := cmd[len(cmd)-1]
+	if !strings.Contains(script, "'test commit message'") {
+		t.Errorf("Expected quoted message in command, got: %s", script)
 	}
 }

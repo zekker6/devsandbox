@@ -103,3 +103,61 @@ func TestWriteFileAtomicHandlesABareFilename(t *testing.T) {
 		t.Errorf("file was not written to the working directory: %v", err)
 	}
 }
+
+func TestWriteFileAtomicIfChanged_SkipsUnchanged(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config")
+	data := []byte("hello world\n")
+
+	if err := WriteFileAtomicIfChanged(path, data, 0o644); err != nil {
+		t.Fatalf("first WriteFileAtomicIfChanged: %v", err)
+	}
+	info1, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WriteFileAtomicIfChanged(path, data, 0o644); err != nil {
+		t.Fatalf("second WriteFileAtomicIfChanged: %v", err)
+	}
+	info2, err := os.Lstat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !os.SameFile(info1, info2) {
+		t.Error("expected unchanged file to keep the same inode instead of being rewritten")
+	}
+
+	// Changing content or mode must replace it.
+	if err := WriteFileAtomicIfChanged(path, []byte("updated\n"), 0o644); err != nil {
+		t.Fatalf("updated WriteFileAtomicIfChanged: %v", err)
+	}
+	got, err := os.ReadFile(path)
+	if err != nil || string(got) != "updated\n" {
+		t.Errorf("content = %q, err = %v; want updated", got, err)
+	}
+}
+
+func TestWriteFileAtomicIfChanged_ReplacesSymlinkEvenWithMatchingContent(t *testing.T) {
+	dir := t.TempDir()
+	victim := filepath.Join(dir, "victim")
+	data := []byte("same content\n")
+	if err := os.WriteFile(victim, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(dir, "target")
+	if err := os.Symlink(victim, link); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := WriteFileAtomicIfChanged(link, data, 0o644); err != nil {
+		t.Fatalf("WriteFileAtomicIfChanged on symlink: %v", err)
+	}
+	info, err := os.Lstat(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode()&os.ModeSymlink != 0 {
+		t.Error("expected symlink to be replaced with a regular file")
+	}
+}

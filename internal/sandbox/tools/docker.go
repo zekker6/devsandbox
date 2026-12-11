@@ -152,8 +152,7 @@ func (d *Docker) Start(ctx context.Context, homeDir, sandboxHome string) error {
 		return nil
 	}
 
-	notice.Info("Docker socket proxy enabled. The sandbox can access ALL existing Docker containers on this host.")
-	notice.Info("This might allow accessing host resources. Ensure you trust the sandbox content.")
+	notice.Info("Docker socket proxy enabled: the sandbox can access ALL Docker containers on this host and may reach host resources through them.")
 
 	if _, err := ensureRunDir(sandboxHome); err != nil {
 		return fmt.Errorf("docker: %w", err)

@@ -383,12 +383,49 @@ const (
 const sleepProbeLine = "sleep " + deviceSleepProbe + " 2>/dev/null || { naptime=" +
 	deviceRetryDelayInt + "; naps=" + deviceRetriesInt + "; }\n"
 
-// awkFirstDefaultRouteDev prints the token following the first "dev" keyword in
-// `ip -o route show default` output and exits immediately. The exit matters: a
-// host with multiple default routes emits several lines, and without it the
-// device name would be multi-line. This matches parseDefaultRouteDevice, which
-// also takes the first.
-const awkFirstDefaultRouteDev = `{for(n=1;n<NF;n++) if($n=="dev"){print $(n+1); exit}}`
+// nftHeredocDelimiter is the single-quoted heredoc terminator for batched
+// `nft -f -` invocations. Single-quoting prevents all shell expansion inside
+// the ruleset body.
+const nftHeredocDelimiter = "DEVSANDBOX_NFT"
+
+// renderFirewallShell renders firewall commands into b. For nftables, all rules
+// are batched into a single atomic `nft -f -` invocation (1 process and 1
+// netlink transaction instead of 5+). For iptables, each command is rendered
+// individually. When withFail is true, every mutating command aborts via
+// `|| fail ...`.
+func renderFirewallShell(b *strings.Builder, t Tools, cmds [][]string, withFail bool) error {
+	if t.Backend == BackendNft && len(cmds) > 0 {
+		batchArgv := []string{t.Firewall, "-f", "-"}
+		var body strings.Builder
+		for _, cmd := range cmds {
+			line := strings.Join(cmd[1:], " ")
+			if strings.ContainsAny(line, "\r\n") {
+				return fmt.Errorf("egress: nft rule contains newline: %q", line)
+			}
+			body.WriteString(line)
+			body.WriteByte('\n')
+		}
+		if withFail {
+			fmt.Fprintf(b, "%s <<'%s' || fail %s%s\n%s%s\n",
+				quoteArgv(batchArgv), nftHeredocDelimiter,
+				shellQuote("failed: "), joinQuotedArgv(batchArgv, shellQuote(" ")),
+				body.String(), nftHeredocDelimiter)
+		} else {
+			fmt.Fprintf(b, "%s <<'%s'\n%s%s\n",
+				quoteArgv(batchArgv), nftHeredocDelimiter,
+				body.String(), nftHeredocDelimiter)
+		}
+		return nil
+	}
+	for _, cmd := range cmds {
+		if withFail {
+			fmt.Fprintf(b, "%s\n", renderCommand(cmd))
+		} else {
+			fmt.Fprintf(b, "%s\n", quoteArgv(cmd))
+		}
+	}
+	return nil
+}
 
 // shellQuote renders s as a single shell word: wrapped in single quotes, with
 // any embedded single quote closed, backslash-escaped, and reopened. It ALWAYS
@@ -505,28 +542,36 @@ func Script(t Tools, l Lockdown) (string, error) {
 	// re-enter itself.
 	fmt.Fprintf(&b, "aborted() { fail %s; }\n", shellQuote("aborted before the lockdown was applied"))
 	b.WriteString("trap aborted EXIT\n")
+	// first_dev extracts the token following the first "dev" keyword in pure
+	// POSIX sh (zero external awk fork, zero PATH dependency for awk) without
+	// disturbing the outer script's positional arguments ("$@").
+	b.WriteString("first_dev() { while [ \"$#\" -ge 2 ]; do if [ \"$1\" = \"dev\" ]; then printf '%s\\n' \"$2\"; return 0; fi; shift; done; }\n")
 	b.WriteString("dev=\"\"\n")
 	b.WriteString("i=0\n")
-	fmt.Fprintf(&b, "naptime=%s\n", deviceRetryDelay)
+	b.WriteString("naptime=\"\"\n")
 	fmt.Fprintf(&b, "naps=%d\n", deviceRetries)
-	b.WriteString(sleepProbeLine)
 	b.WriteString("while [ \"$i\" -lt \"$naps\" ]; do\n")
-	// The query and the parse are two steps because a pipeline takes the status
-	// of its LAST command: `ip | awk` reports awk's success even when `ip`
-	// failed, so a broken iproute2 would be swallowed, retried until the loop
-	// gave up, and then reported as "no default route device" - blaming pasta
-	// for a missing prerequisite. An `ip` that exits non-zero is a broken tool,
-	// not a namespace that has not settled yet (no default route is reported as
-	// empty output with status 0), so it aborts instead of retrying.
+	// An `ip` that exits non-zero is a broken tool, not a namespace that has
+	// not settled yet (no default route is reported as empty output with status
+	// 0), so it aborts instead of retrying.
 	fmt.Fprintf(&b, "routes=$(%s -o route show default) || fail %s\n", shellQuote(t.IP), shellQuote("failed to query the default route in the pasta network namespace: "+t.IP+" -o route show default"))
-	fmt.Fprintf(&b, "dev=$(printf '%%s\\n' \"$routes\" | awk %s) || fail %s\n", shellQuote(awkFirstDefaultRouteDev), shellQuote("failed to parse the default route device"))
+	b.WriteString("dev=$(set -f; first_dev $routes)\n")
 	b.WriteString("if [ -n \"$dev\" ]; then break; fi\n")
+	// Defer the fractional-sleep probe until a retry is actually needed so the
+	// common path (route present on attempt 1) never forks `sleep` or stalls 10ms.
+	b.WriteString("if [ -z \"$naptime\" ]; then\n")
+	fmt.Fprintf(&b, "naptime=%s\n", deviceRetryDelay)
+	b.WriteString(sleepProbeLine)
+	b.WriteString("fi\n")
 	b.WriteString("i=$((i+1))\n")
 	b.WriteString("sleep \"$naptime\"\n")
 	b.WriteString("done\n")
 	fmt.Fprintf(&b, "if [ -z \"$dev\" ]; then fail %s; fi\n", shellQuote("no default route device in the pasta network namespace"))
-	for _, cmd := range append(routes, firewall...) {
+	for _, cmd := range routes {
 		fmt.Fprintf(&b, "%s\n", renderCommand(cmd))
+	}
+	if err := renderFirewallShell(&b, t, firewall, true); err != nil {
+		return "", err
 	}
 	// The marker is created after the last rule and before the exec, so its
 	// existence means exactly "everything the lockdown does, it did". It is a

@@ -179,8 +179,10 @@ const dieOfGrace = 2 * time.Second
 
 func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 	verbose, _ := cmd.Flags().GetBool("verbose")
+	var timer *notice.Timer
 	if os.Getenv("DEVSANDBOX_DEBUG") != "" {
 		verbose = true
+		timer = notice.NewTimer()
 	}
 	if err := notice.Setup(wrapperLogPath(), verbose, nil); err != nil {
 		fmt.Fprintf(os.Stderr, "Error: %v\n", err)
@@ -216,10 +218,12 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 	// Load configuration file with project-specific overrides. The
 	// scratchpad subcommand sets the "scratchpad" annotation on itself so
 	// that we can skip any local .devsandbox.toml and keep a clean baseline.
+	stopConfig := timer.Phase("config")
 	loadOpts := &config.LoadOptions{
 		SkipLocalConfig: cmd.Annotations["scratchpad"] == "true",
 	}
 	appCfg, _, projectDir, err := config.LoadConfigWithOptions(loadOpts)
+	stopConfig()
 	if err != nil {
 		return err
 	}
@@ -244,6 +248,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 	}
 
 	// Build isolator with functional options
+	stopIsolator := timer.Phase("isolator_new")
 	iso, err := isolator.MustNew(isolator.Backend(isolation),
 		isolator.WithDockerConfig(
 			appCfg.Sandbox.Docker.Dockerfile,
@@ -255,6 +260,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 			appCfg.Sandbox.ResolvedResources().Limits(),
 		),
 	)
+	stopIsolator()
 	if err != nil {
 		return err
 	}
@@ -358,6 +364,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 
 	var worktreeHandle *worktree.Handle
 	var worktreeRepoRoot string
+	stopWorktree := timer.Phase("worktree")
 	if wtEnabled {
 		repoRoot, err := worktree.RepoRoot(cfg.ProjectDir)
 		if err != nil {
@@ -415,10 +422,14 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		cfg.GitRepoRoot = root
 		notice.Info("worktree: %s (repo %s)", cfg.ProjectDir, root)
 	}
+	stopWorktree()
 
+	stopDirs := timer.Phase("sandbox_dirs")
 	if err := cfg.EnsureSandboxDirs(); err != nil {
+		stopDirs()
 		return err
 	}
+	stopDirs()
 
 	// Derive the launched agent once, here, so the pane record, the active-tool
 	// runner and the builder's tool configuration cannot disagree about it.
@@ -435,16 +446,21 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 	// Fail fast on a backend-specific launch conflict (e.g. a krun microVM
 	// already running for this project) before paying for proxy startup, the
 	// docker socket proxy, and the image build below.
+	stopPreflight := timer.Phase("preflight")
 	if err := iso.Preflight(cmd.Context(), cfg.ProjectDir); err != nil {
+		stopPreflight()
 		return err
 	}
+	stopPreflight()
 
 	// Take this launch's hold on the sandbox before anything samples whether
 	// another session exists. DesignateSession locks first and reads the answer
 	// off the lock, so two launches started together cannot both be primary and
 	// both write the same persistent overlay dirs (bwrap only - Docker
 	// containers are inherently isolated).
+	stopSessionLock := timer.Phase("session_lock")
 	sessionHandle, err := cfg.DesignateSession()
+	stopSessionLock()
 	if err != nil {
 		return fmt.Errorf("failed to acquire session lock: %w", err)
 	}
@@ -557,16 +573,17 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		defer func() { _ = logDispatcher.Close() }()
 	}
 
-	// Start proxy if enabled
-	var proxyServer *proxy.Server
+	// Prepare proxy config before launching proxy + active tools in parallel.
+	var pCfg *proxy.Config
 	if cfg.ProxyEnabled {
-		pCfg := proxy.NewConfig(cfg.SandboxRoot, proxyPort)
+		pCfg = proxy.NewConfig(cfg.SandboxRoot, proxyPort)
 		pCfg.MITM = cfg.ProxyMITM
 		pCfg.Dispatcher = logDispatcher
 		pCfg.LogReceivers = appCfg.Logging.Receivers
 		pCfg.LogAttributes = appCfg.Logging.Attributes
 		pCfg.LogFilterDecisions = appCfg.Logging.LogFilterDecisions
 		pCfg.MaxLogBodyBytes = appCfg.Proxy.MaxLogBodyBytes
+		pCfg.CAKeyType = appCfg.Proxy.CAKeyType
 		pCfg.CredentialInjectors, err = proxy.BuildCredentialInjectors(appCfg.Proxy.Credentials)
 		if err != nil {
 			return fmt.Errorf("build credential injectors: %w", err)
@@ -579,23 +596,60 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		if netInfo != nil {
 			pCfg.BindAddress = netInfo.BindAddress
 		}
+	}
 
-		proxyRes, err = startProxyServer(pCfg)
-		if err != nil {
-			return err
-		}
+	// Start active tools (e.g., portal xdg-dbus-proxy, docker/kitty/herdr proxies)
+	// concurrently with the MITM proxy server when proxy mode is enabled: the two
+	// touch disjoint state (SandboxHome/.run + host sockets vs SandboxRoot/ca + TCP).
+	startActiveTools, cleanupActiveTools := createActiveToolsRunner(cfg)
+	defer cleanupActiveTools()
+
+	var (
+		proxyErr       error
+		hasActiveTools bool
+		activeToolsErr error
+	)
+	if cfg.ProxyEnabled {
+		var wg sync.WaitGroup
+		wg.Go(func() {
+			stopProxy := timer.Phase("proxy_start")
+			proxyRes, proxyErr = startProxyServer(pCfg)
+			stopProxy()
+		})
+		wg.Go(func() {
+			stopActiveTools := timer.Phase("active_tools")
+			hasActiveTools, activeToolsErr = startActiveTools(cmd.Context())
+			stopActiveTools()
+		})
+		wg.Wait()
+	} else {
+		stopActiveTools := timer.Phase("active_tools")
+		hasActiveTools, activeToolsErr = startActiveTools(cmd.Context())
+		stopActiveTools()
+	}
+
+	// Always register proxy cleanup before returning any active-tools error so a
+	// started proxy is never leaked on partial failure.
+	if proxyRes != nil {
 		defer deferProxyCleanup(proxyRes)
+	}
+	if proxyErr != nil {
+		return proxyErr
+	}
+	if activeToolsErr != nil {
+		return activeToolsErr
+	}
 
+	var proxyServer *proxy.Server
+	if cfg.ProxyEnabled {
 		cfg.ProxyPort = proxyRes.port
 		cfg.ProxyAuthToken = proxyRes.token
 		proxyServer = proxyRes.server
 
-		notice.Info("Proxy server started on %s:%d", pCfg.GetBindAddress(), proxyRes.port)
 		if proxyRes.port != proxyPort {
-			notice.Info("Using port %d (requested port %d was busy)", proxyRes.port, proxyPort)
-		}
-		if cfg.ProxyMITM {
-			notice.Info("CA certificate: %s", proxyRes.caPath)
+			notice.Info("Proxy server started on %s:%d (port %d was busy)", pCfg.GetBindAddress(), proxyRes.port, proxyPort)
+		} else {
+			notice.Info("Proxy server started on %s:%d", pCfg.GetBindAddress(), proxyRes.port)
 		}
 
 		if pCfg.Filter != nil && pCfg.Filter.IsEnabled() {
@@ -633,14 +687,6 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 				notice.Info("MITM disabled - HTTPS filter rules match the CONNECT host; path and url scopes apply to plain HTTP only.")
 			}
 		}
-	}
-
-	// Start active tools (e.g., docker proxy)
-	startActiveTools, cleanupActiveTools := createActiveToolsRunner(cfg)
-	defer cleanupActiveTools()
-	hasActiveTools, err := startActiveTools(cmd.Context())
-	if err != nil {
-		return err
 	}
 
 	// The session lock is already held: DesignateSession took it above, before
@@ -715,6 +761,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		SandboxLogger:  sandboxLogger,
 		LogDispatcher:  logDispatcher,
 		SandboxName:    sandboxName,
+		StartupTimer:   timer,
 	}
 
 	var stopAutoForward func()

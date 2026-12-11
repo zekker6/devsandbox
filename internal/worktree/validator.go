@@ -3,6 +3,7 @@ package worktree
 import (
 	"errors"
 	"fmt"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
@@ -151,6 +152,18 @@ var ErrUnmappableWorktree = errors.New("linked worktree has no mountable reposit
 // taking it verbatim is what keeps mount and pointer in step. Resolution
 // stays on the comparison, where it is load-bearing.
 func LinkedRepoRoot(dir string) (string, error) {
+	// Fast path: avoid spawning git on ordinary checkouts and non-repositories.
+	// A linked worktree or submodule always uses a `.git` regular file pointing
+	// via `gitdir:` to the shared repository metadata; an ordinary checkout has
+	// a `.git` directory without a `commondir` file, and a non-repo has no
+	// `.git` ancestor at all. Environment overrides (GIT_DIR, GIT_COMMON_DIR,
+	// GIT_WORK_TREE) bypass normal discovery, so fall through to git when set.
+	if os.Getenv("GIT_DIR") == "" && os.Getenv("GIT_COMMON_DIR") == "" && os.Getenv("GIT_WORK_TREE") == "" {
+		if !mayBeLinkedWorktree(dir) {
+			return "", nil
+		}
+	}
+
 	cmd := exec.Command("git", "-C", dir, "rev-parse", "--git-dir", "--git-common-dir")
 	out, err := cmd.Output()
 	if err != nil {
@@ -177,6 +190,40 @@ func LinkedRepoRoot(dir string) (string, error) {
 		return "", fmt.Errorf("%w: shared git directory is %s", ErrUnmappableWorktree, commonDir)
 	}
 	return filepath.Dir(commonDir), nil
+}
+
+// mayBeLinkedWorktree walks upward from dir looking for a `.git` entry.
+// Returns false when dir is provably an ordinary checkout (a `.git` directory
+// with no `commondir` file) or outside any git repository, so LinkedRepoRoot
+// can skip spawning `git rev-parse`. Returns true when `.git` is a non-directory
+// (linked worktree / submodule pointer), when `.git/commondir` exists, or on
+// any unexpected stat error (letting git decide).
+func mayBeLinkedWorktree(dir string) bool {
+	cur, err := filepath.Abs(dir)
+	if err != nil {
+		return true
+	}
+	for {
+		gitPath := filepath.Join(cur, ".git")
+		fi, err := os.Stat(gitPath)
+		if err == nil {
+			if !fi.IsDir() {
+				return true
+			}
+			// An ordinary .git directory has no commondir file; a bare or
+			// worktree gitdir with commondir falls through to git.
+			_, cerr := os.Stat(filepath.Join(gitPath, "commondir"))
+			return !os.IsNotExist(cerr)
+		}
+		if !os.IsNotExist(err) {
+			return true
+		}
+		parent := filepath.Dir(cur)
+		if parent == cur {
+			return false
+		}
+		cur = parent
+	}
 }
 
 // absGitPath turns a path git reported relative to dir into an absolute one,

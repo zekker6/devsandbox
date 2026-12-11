@@ -5,8 +5,10 @@ import (
 	"fmt"
 	"io"
 	"slices"
+	"sync"
 
 	"devsandbox/internal/config"
+	"devsandbox/internal/fsutil"
 )
 
 // ActiveToolsConfig contains configuration for running active tools.
@@ -28,9 +30,10 @@ type ActiveToolsConfig struct {
 
 // ActiveToolsRunner manages the lifecycle of active tools.
 type ActiveToolsRunner struct {
-	cfg     ActiveToolsConfig
-	logger  ErrorLogger
-	started []ActiveTool
+	cfg       ActiveToolsConfig
+	logger    ErrorLogger
+	started   []ActiveTool
+	bgCleanup sync.WaitGroup
 }
 
 // NewActiveToolsRunner creates a runner for active tools.
@@ -59,17 +62,26 @@ func (r *ActiveToolsRunner) start(ctx context.Context) (bool, error) {
 		r.logger.LogErrorf("tools", "clean stale run dirs: %v", err)
 	}
 
+	avail := Available(home)
+
 	// Provision the shared temp directory before any tool starts: it is the
 	// bind source for a non-optional mount and the value of $TMPDIR, so a
 	// failure here is fatal rather than degraded.
-	if NeedsSharedTmp(home) {
-		if err := prepareSharedTmp(home, sandboxHome, r.logger); err != nil {
+	if AnyNeedsSharedTmp(avail) {
+		bgRemove := func(path string) {
+			r.bgCleanup.Go(func() {
+				if err := fsutil.RemoveAllForce(path); err != nil && r.logger != nil {
+					r.logger.LogErrorf("tools", "shared tmp async cleanup %s: %v", path, err)
+				}
+			})
+		}
+		if err := prepareSharedTmpWithBg(home, sandboxHome, r.logger, bgRemove); err != nil {
 			return false, err
 		}
 	}
 
 	// Find and start active tools
-	for _, tool := range Available(home) {
+	for _, tool := range avail {
 		at, ok := tool.(ActiveTool)
 		if !ok {
 			continue
@@ -108,6 +120,7 @@ func (r *ActiveToolsRunner) start(ctx context.Context) (bool, error) {
 // cleanup stops all started tools in reverse order.
 func (r *ActiveToolsRunner) cleanup() {
 	r.stopStarted()
+	r.bgCleanup.Wait()
 
 	// Close logger if it implements io.Closer
 	if closer, ok := r.logger.(io.Closer); ok {

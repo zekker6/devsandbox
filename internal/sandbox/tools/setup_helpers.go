@@ -33,5 +33,5 @@ func SetupConfigWithSuffix(srcPath, destPath, suffix string) error {
 	// to a host file between launches; os.WriteFile would follow that link and
 	// truncate the target. WriteFileAtomic renames over it instead.
 	modified := string(original) + suffix
-	return fsutil.WriteFileAtomic(destPath, []byte(modified), 0o644)
+	return fsutil.WriteFileAtomicIfChanged(destPath, []byte(modified), 0o644)
 }

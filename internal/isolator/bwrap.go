@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 
 	"devsandbox/internal/bwrap"
 	"devsandbox/internal/cgroups"
@@ -115,7 +116,13 @@ func (b *BwrapIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 		sandboxCfg.ProxyCAPath = cfg.ProxyCAPath
 	}
 
+	var awaitEgress func() egressPreflight
+	if sandboxCfg.ProxyEnabled {
+		awaitEgress = startEgressPreflight(cfg)
+	}
+
 	// Build sandbox arguments
+	stopBuilder := cfg.StartupTimer.Phase("builder")
 	builder := sandbox.NewBuilder(sandboxCfg)
 	builder.AddBaseArgs()
 	builder.AddSystemBindings()
@@ -130,6 +137,13 @@ func (b *BwrapIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 	builder.SuppressSSHAgent()
 	builder.AddProxyCACertificate()
 	builder.AddEnvironment()
+	stopBuilder()
+
+	// Wait here even when the builder failed, so no probe namespace outlives
+	// the launch.
+	if awaitEgress != nil {
+		awaitEgress()
+	}
 
 	if err := builder.Err(); err != nil {
 		return fmt.Errorf("failed to build sandbox: %w", err)
@@ -158,7 +172,31 @@ func (b *BwrapIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 		portForwardArgs = sandbox.BuildPastaPortArgs(cfg.AppCfg.PortForwarding.Rules)
 	}
 
-	return b.launch(cfg, bwrapArgs, secretArgs, shellCmd, portForwardArgs)
+	return b.launch(cfg, bwrapArgs, secretArgs, shellCmd, portForwardArgs, awaitEgress)
+}
+
+// egressPreflight is the outcome of preflightEgressLockdown for one launch.
+type egressPreflight struct {
+	lockdown egress.Lockdown
+	tools    egress.Tools
+	err      error
+}
+
+// startEgressPreflight starts the egress preflight in the background and
+// returns a function that waits for its outcome; calling it again returns the
+// same outcome. Run starts it before the builder so the probe overlaps argument
+// assembly. The lockdown is described here, on the caller's goroutine, because
+// it reads cfg fields the builder may touch.
+func startEgressPreflight(cfg *RunConfig) func() egressPreflight {
+	lockdown := egressLockdown(cfg)
+	done := make(chan egressPreflight, 1)
+	go func() {
+		stop := cfg.StartupTimer.Phase("egress_preflight")
+		tools, err := preflightEgressLockdown(lockdown)
+		stop()
+		done <- egressPreflight{lockdown: lockdown, tools: tools, err: err}
+	}()
+	return sync.OnceValue(func() egressPreflight { return <-done })
 }
 
 // debugArgs wraps an argv-less bwrap to show the same scope prefix as the launch.
@@ -210,47 +248,64 @@ var launchers = bwrapLaunchers{
 // bwrap outright - which the plain path used to do via syscall.Exec - leaves
 // nothing host-side to notice that the sandbox was OOM-killed, and a sandbox that
 // dies without a trace is exactly what the monitoring here exists to end.
-func (b *BwrapIsolator) launch(cfg *RunConfig, bwrapArgs, secretArgs, shellCmd, portForwardArgs []string) error {
+//
+// awaitEgress is the preflight Run started with startEgressPreflight; it is nil
+// outside proxy mode.
+func (b *BwrapIsolator) launch(cfg *RunConfig, bwrapArgs, secretArgs, shellCmd, portForwardArgs []string, awaitEgress func() egressPreflight) error {
 	if cfg.SandboxCfg.ProxyEnabled {
-		lockdown := egressLockdown(cfg)
-		tools, err := preflightEgressLockdown(lockdown)
-		if err != nil {
-			return err
+		if awaitEgress == nil {
+			return errors.New("proxy mode launch without an egress preflight")
 		}
-		// The wrapper prologue creates this file immediately before it execs the
-		// workload, which is what lets asLockdownOrCommandExit tell an aborted
-		// lockdown from a workload that exits with the same status. It lives
-		// where the sandbox cannot write, and is removed when the launch returns.
-		readyDir, err := egressMarkerDir()
-		if err != nil {
-			return err
-		}
-		defer func() { _ = os.RemoveAll(readyDir) }()
-		lockdown.ReadyFile = filepath.Join(readyDir, "applied")
-
-		proc, err := launchers.startWithPasta(b.config.Limits, bwrapArgs, secretArgs, shellCmd, portForwardArgs, lockdown, tools)
-		if err != nil {
-			// A lockdown that aborted before the sandbox PID was observable
-			// surfaces here as the wrapper's exit status rather than as a start
-			// failure, so it goes through the same mapping as an abort seen by
-			// Wait.
-			return asLockdownOrCommandExit(err, lockdown.ReadyFile)
-		}
-		if cfg.OnSandboxStart != nil {
-			cfg.OnSandboxStart(proc.NamespacePID, proc.NamespacePath())
-		}
-		monitor := startOOMMonitor(cfg, b.config.Limits, proc.Pid())
-		waitErr := proc.Wait()
-		monitor.finish(waitErr)
-		return asLockdownOrCommandExit(waitErr, lockdown.ReadyFile)
+		return b.launchWithEgress(cfg, bwrapArgs, secretArgs, shellCmd, portForwardArgs, awaitEgress())
 	}
+	return b.launchPlain(cfg, bwrapArgs, secretArgs, shellCmd)
+}
 
+func (b *BwrapIsolator) launchWithEgress(cfg *RunConfig, bwrapArgs, secretArgs, shellCmd, portForwardArgs []string, pf egressPreflight) error {
+	if pf.err != nil {
+		return pf.err
+	}
+	lockdown, tools := pf.lockdown, pf.tools
+	// The wrapper prologue creates this file immediately before it execs the
+	// workload, which is what lets asLockdownOrCommandExit tell an aborted
+	// lockdown from a workload that exits with the same status. It lives
+	// where the sandbox cannot write, and is removed when the launch returns.
+	readyDir, err := egressMarkerDir()
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(readyDir) }()
+	lockdown.ReadyFile = filepath.Join(readyDir, "applied")
+
+	stopPastaStart := cfg.StartupTimer.Phase("pasta_start")
+	proc, err := launchers.startWithPasta(b.config.Limits, bwrapArgs, secretArgs, shellCmd, portForwardArgs, lockdown, tools)
+	stopPastaStart()
+	cfg.StartupTimer.FlushToInfo()
+	if err != nil {
+		// A lockdown that aborted before the sandbox PID was observable
+		// surfaces here as the wrapper's exit status rather than as a start
+		// failure, so it goes through the same mapping as an abort seen by
+		// Wait.
+		return asLockdownOrCommandExit(err, lockdown.ReadyFile)
+	}
+	if cfg.OnSandboxStart != nil {
+		cfg.OnSandboxStart(proc.NamespacePID, proc.NamespacePath())
+	}
+	monitor := startOOMMonitor(cfg, b.config.Limits, proc.Pid())
+	waitErr := proc.Wait()
+	monitor.finish(waitErr)
+	return asLockdownOrCommandExit(waitErr, lockdown.ReadyFile)
+}
+
+func (b *BwrapIsolator) launchPlain(cfg *RunConfig, bwrapArgs, secretArgs, shellCmd []string) error {
 	// Only the pasta path has a wrapper to hand bwrap a private argument file,
 	// and only proxy mode produces private arguments. Refuse rather than let
 	// the credential fall back onto the command line.
 	if len(secretArgs) > 0 {
 		return errors.New("private bwrap arguments are only supported on the proxy launch path")
 	}
+
+	cfg.StartupTimer.FlushToInfo()
 
 	var monitor *oomMonitor
 	waitErr := launchers.execRun(b.config.Limits, bwrapArgs, shellCmd, func(pid int) {
@@ -332,7 +387,7 @@ func outboundForwards(cfg *RunConfig) []egress.Forward {
 // netfilter.
 var (
 	resolveEgressTools  = func() (egress.Tools, error) { return egress.ResolveTools(exec.LookPath) }
-	probeEgressLockdown = egress.Probe
+	probeEgressLockdown = egress.ProbeCached
 )
 
 // ErrEgressPreflight reports that proxy mode was requested on a host that cannot
@@ -399,6 +454,7 @@ var ErrEgressLockdown = errors.New("the proxy-only egress lockdown could not be 
 func asLockdownOrCommandExit(err error, readyFile string) error {
 	var ee *exec.ExitError
 	if errors.As(err, &ee) && ee.ExitCode() == egress.LockdownExitCode && !egress.LockdownApplied(readyFile) {
+		egress.InvalidateProbeCache()
 		return fmt.Errorf("%w (see the 'devsandbox: egress lockdown:' message above): %w", ErrEgressLockdown, err)
 	}
 	return asCommandExit(err)

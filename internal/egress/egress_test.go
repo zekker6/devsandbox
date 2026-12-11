@@ -538,14 +538,14 @@ func TestScript_ForwardAccepts(t *testing.T) {
 	}
 
 	for _, want := range []string{
-		`'daddr' '10.0.2.2' 'tcp' 'dport' '5432' 'accept'`,
-		`'daddr' '10.0.2.2' 'udp' 'dport' '5353' 'accept'`,
+		`ip daddr 10.0.2.2 tcp dport 5432 accept`,
+		`ip daddr 10.0.2.2 udp dport 5353 accept`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("rendered script is missing the forward accept %s:\n%s", want, script)
 		}
 	}
-	if idx, execIdx := strings.Index(script, "'5432'"), strings.Index(script, `exec "$@"`); idx > execIdx {
+	if idx, execIdx := strings.Index(script, "5432"), strings.Index(script, `exec "$@"`); idx > execIdx {
 		t.Errorf("forward accept rendered after the exec:\n%s", script)
 	}
 }
@@ -658,8 +658,8 @@ func TestScript_FailClosed(t *testing.T) {
 			t.Errorf("mutating line must abort on failure: %q", line)
 		}
 	}
-	if mutating != 7 {
-		t.Errorf("expected 7 mutating commands (2 route + 5 nft), got %d:\n%s", mutating, script)
+	if mutating != 3 {
+		t.Errorf("expected 3 mutating commands (2 route + 1 batched nft -f -), got %d:\n%s", mutating, script)
 	}
 }
 
@@ -715,8 +715,18 @@ func TestScript_DeviceDiscovery(t *testing.T) {
 	if !strings.Contains(script, sleepProbeLine) {
 		t.Errorf("retry back-off must fall back to an integer sleep:\n%s", script)
 	}
-	if !strings.Contains(script, "exit}}") {
-		t.Errorf("awk program must exit after the first dev match:\n%s", script)
+	if !strings.Contains(script, "first_dev()") {
+		t.Errorf("device lookup must use pure-sh first_dev helper:\n%s", script)
+	}
+	if strings.Contains(script, "awk") {
+		t.Errorf("device lookup should not fork external awk:\n%s", script)
+	}
+	// sleepProbeLine must appear AFTER the early break so the common path
+	// (default route present on attempt 1) never forks sleep or stalls 10ms.
+	breakIdx := strings.Index(script, `if [ -n "$dev" ]; then break; fi`)
+	probeIdx := strings.Index(script, sleepProbeLine)
+	if breakIdx < 0 || probeIdx < breakIdx {
+		t.Errorf("sleepProbeLine must be deferred past the first-attempt break:\n%s", script)
 	}
 	if !strings.Contains(script, `'dev' "$dev"`) {
 		t.Errorf("route add must use the discovered device variable, not a literal:\n%s", script)
@@ -759,9 +769,12 @@ func TestScript_RulesSurviveQuoting(t *testing.T) {
 		t.Fatalf("Script: unexpected error: %v", err)
 	}
 
-	want := `'{ type filter hook output priority 0 ; policy drop ; }'`
+	want := `add chain ip devsandbox_egress output { type filter hook output priority 0 ; policy drop ; }`
 	if !strings.Contains(script, want) {
-		t.Errorf("nft policy-drop argument must survive quoting as one word, want %s in:\n%s", want, script)
+		t.Errorf("nft policy-drop rule must be emitted verbatim inside single-quoted heredoc, want %s in:\n%s", want, script)
+	}
+	if !strings.Contains(script, "<<'DEVSANDBOX_NFT'") {
+		t.Errorf("nft batch heredoc delimiter must be single-quoted to prevent shell expansion:\n%s", script)
 	}
 }
 
@@ -949,7 +962,8 @@ if [ "$1" = "-o" ]; then echo "default via 10.0.2.2 dev tap0 proto static"; exit
 printf '%s\n' "ip|$*" >> `+argLog+`
 `)
 	nft := writeFakeBin(t, dir, "nft", `
-printf '%s\n' "nft|$#|$3" >> `+argLog+`
+printf '%s\n' "nft|$*" >> `+argLog+`
+cat >> `+argLog+`
 `)
 
 	ready := filepath.Join(dir, "applied")
@@ -978,10 +992,11 @@ printf '%s\n' "nft|$#|$3" >> `+argLog+`
 	if !strings.Contains(got, "ip|route del default") {
 		t.Errorf("default route must be deleted, got:\n%s", got)
 	}
-	// `add chain ip devsandbox_egress output { ... }` is 6 arguments only if the
-	// brace expression stays one word; unquoted it would split into far more.
-	if !strings.Contains(got, "nft|6|ip") {
-		t.Errorf("nft chain spec must reach the binary as a single argument, got:\n%s", got)
+	if strings.Count(got, "nft|-f -") != 1 {
+		t.Errorf("expected exactly 1 batched nft -f - invocation, got:\n%s", got)
+	}
+	if !strings.Contains(got, "add chain ip devsandbox_egress output { type filter hook output priority 0 ; policy drop ; }") {
+		t.Errorf("nft chain spec missing from batched ruleset, got:\n%s", got)
 	}
 	if _, err := os.Stat(ready); err != nil {
 		t.Errorf("marker file missing after a successful prologue: %v; without it the caller cannot tell a workload that exits %d from an aborted lockdown", err, LockdownExitCode)
@@ -1063,17 +1078,15 @@ func TestScript_AbortsWithoutDefaultRoute(t *testing.T) {
 
 // TestScript_AbortAlwaysCarriesTheLockdownExitCode asserts EVERY pre-exec
 // failure leaves with LockdownExitCode, not just the ones guarded by `|| fail`.
-// The device lookup runs `awk` and `sleep` through PATH, and `set -e` on its own
-// exits with the failing command's status - 127 for a shell that cannot find
-// them. The caller maps only LockdownExitCode back to a named lockdown error, so
-// any other status is reported as if the sandboxed program had exited with it:
-// an unapplied security control disguised as a workload result.
+// The retry loop runs `sleep` through PATH, and `set -e` on its own exits with
+// the failing command's status - 127 for a shell that cannot find it. The
+// caller maps only LockdownExitCode back to a named lockdown error, so any
+// other status is reported as if the sandboxed program had exited with it: an
+// unapplied security control disguised as a workload result.
 func TestScript_AbortAlwaysCarriesTheLockdownExitCode(t *testing.T) {
 	dir := t.TempDir()
-	ip := writeFakeBin(t, dir, "ip", `
-if [ "$1" = "-o" ]; then echo "default via 10.0.2.2 dev tap0"; exit 0; fi
-exit 0
-`)
+	// Return no default route so the retry loop reaches `sleep` under empty PATH.
+	ip := writeFakeBin(t, dir, "ip", "exit 0\n")
 	nft := writeFakeBin(t, dir, "nft", "exit 0\n")
 
 	ready := filepath.Join(dir, "applied")
@@ -1083,8 +1096,7 @@ exit 0
 		t.Fatalf("Script: unexpected error: %v", err)
 	}
 
-	// An empty PATH is how a wrapper launched from a login or multiplexer shell
-	// can look; it makes the bare `awk` in the device lookup unresolvable.
+	// An empty PATH makes the bare `sleep` in the retry loop unresolvable.
 	cmd := exec.Command("sh", "-c", script, "_", "echo", "workload-ran")
 	cmd.Env = append(os.Environ(), "PATH=/devsandbox-nonexistent")
 	out, err := cmd.CombinedOutput()

@@ -18,7 +18,7 @@ This creates `~/.config/devsandbox/config.toml` with documented defaults.
 
 | Section | Key Fields | Details |
 | --- | --- | --- |
-| `[proxy]` | `enabled`, `port`, `mitm`, `max_log_body_bytes`, `extra_env`, `extra_ca_env` | [Proxy Settings](#proxy-settings) |
+| `[proxy]` | `enabled`, `port`, `mitm`, `ca_key_type`, `max_log_body_bytes`, `extra_env`, `extra_ca_env` | [Proxy Settings](#proxy-settings) |
 | `[proxy.credentials.<name>]` | `enabled`, `source.env/file/value` | [Proxy Credentials](#proxy-credentials) |
 | `[proxy.redaction]` | `enabled`, `default_action`, `max_scan_bytes`, `rules` | [Content Redaction](#content-redaction) |
 | `[proxy.filter]` | `default_action`, `ask_timeout`, `cache_decisions`, `rules` | [Proxy Mode docs](proxy.md#http-filtering) |
@@ -140,6 +140,23 @@ extra_ca_env = ["MY_TOOL_CA_BUNDLE", "CUSTOM_SSL_CERT"]
 Each variable in `extra_ca_env` is set to the CA certificate path
 (e.g., `/tmp/devsandbox-ca.crt` for bwrap, `/etc/ssl/certs/devsandbox-ca.crt` for Docker)
 when proxy mode is active.
+
+### Proxy CA Key Type
+
+A new proxy CA uses an ECDSA P-256 key. If a tool in the sandbox cannot verify
+ECDSA certificates, switch to RSA:
+
+```toml
+[proxy]
+ca_key_type = "rsa"   # "ecdsa" (default) or "rsa"
+```
+
+With `"rsa"`, a new CA has an RSA-4096 key and the per-host certificates it signs
+have RSA-2048 keys. The first proxy launch of a sandbox then takes up to a second
+or more longer, because the RSA key is slow to generate. The setting applies only
+when devsandbox creates a CA: a sandbox that already has one keeps it, and the
+launch warns until you remove that sandbox's `.ca` directory - see
+[CA Certificate](proxy.md#ca-certificate).
 
 ### Proxy Credentials
 

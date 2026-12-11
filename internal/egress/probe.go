@@ -109,9 +109,8 @@ func probeScript(t Tools, l Lockdown) (string, error) {
 	}
 	var b strings.Builder
 	b.WriteString("set -e\n")
-	for _, cmd := range cmds {
-		b.WriteString(quoteArgv(cmd))
-		b.WriteString("\n")
+	if err := renderFirewallShell(&b, t, cmds, false); err != nil {
+		return "", err
 	}
 	return b.String(), nil
 }

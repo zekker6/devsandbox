@@ -140,7 +140,7 @@ func TestBwrapLaunchCarriesTheConfiguredLimits(t *testing.T) {
 			t.Cleanup(func() { launchers = prev })
 
 			iso := NewBwrapIsolator(BwrapConfig{Limits: want})
-			if err := iso.launch(tt.cfg, nil, nil, nil, nil); !errors.Is(err, sentinel) {
+			if err := iso.launch(tt.cfg, nil, nil, nil, nil, preflightFor(tt.cfg)); !errors.Is(err, sentinel) {
 				t.Fatalf("launch() error = %v, want the stub launcher's error", err)
 			}
 			if gotLaunch != tt.wantLaunch {
@@ -167,7 +167,7 @@ func TestBwrapLaunchUnlimitedPassesZeroLimits(t *testing.T) {
 	t.Cleanup(func() { launchers = prev })
 
 	iso := NewBwrapIsolator(BwrapConfig{})
-	if err := iso.launch(&RunConfig{SandboxCfg: &sandbox.Config{}}, nil, nil, nil, nil); !errors.Is(err, sentinel) {
+	if err := iso.launch(&RunConfig{SandboxCfg: &sandbox.Config{}}, nil, nil, nil, nil, nil); !errors.Is(err, sentinel) {
 		t.Fatalf("launch() error = %v, want the stub launcher's error", err)
 	}
 	if !got.IsZero() {
@@ -231,7 +231,7 @@ func TestBwrapLaunchProxyModeReportsStartAndExitStatus(t *testing.T) {
 		OnSandboxStart: func(pid int, nsPath string) { gotPID, gotPath = pid, nsPath },
 	}
 
-	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil)
+	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg))
 
 	if gotPID != nsPID {
 		t.Errorf("OnSandboxStart received PID %d, want %d (a callback that never fires leaves the sandbox unwired)", gotPID, nsPID)
@@ -262,7 +262,7 @@ func TestBwrapLaunchProxyModeWithoutCallback(t *testing.T) {
 	t.Cleanup(func() { launchers = prev })
 
 	cfg := &RunConfig{SandboxCfg: &sandbox.Config{ProxyEnabled: true}}
-	if err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil); err != nil {
+	if err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg)); err != nil {
 		t.Fatalf("launch() error = %v, want nil for a workload that exited 0", err)
 	}
 }
@@ -299,7 +299,7 @@ func TestBwrapLaunchProxyModePassesTheLockdown(t *testing.T) {
 	}
 	t.Cleanup(func() { launchers = prev })
 
-	if err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil); !errors.Is(err, sentinel) {
+	if err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg)); !errors.Is(err, sentinel) {
 		t.Fatalf("launch() error = %v, want the stub launcher's error", err)
 	}
 
@@ -341,7 +341,7 @@ func TestBwrapLaunchRendersThePreflightedTools(t *testing.T) {
 	t.Cleanup(func() { launchers = prev })
 
 	cfg := &RunConfig{SandboxCfg: &sandbox.Config{ProxyEnabled: true, ProxyPort: 8123, GatewayIP: network.PastaGatewayIP}}
-	if err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil); !errors.Is(err, sentinel) {
+	if err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg)); !errors.Is(err, sentinel) {
 		t.Fatalf("launch() error = %v, want the stub launcher's error", err)
 	}
 	if got != wantTools {
@@ -387,7 +387,7 @@ func TestBwrapLaunchReportsTheLockdownAbort(t *testing.T) {
 	t.Cleanup(func() { launchers = prev })
 
 	cfg := &RunConfig{SandboxCfg: &sandbox.Config{ProxyEnabled: true, ProxyPort: 8123, GatewayIP: network.PastaGatewayIP}}
-	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil)
+	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg))
 
 	if !errors.Is(err, ErrEgressLockdown) {
 		t.Fatalf("launch() error = %v, want it to wrap ErrEgressLockdown", err)
@@ -421,7 +421,7 @@ func TestBwrapLaunchKeepsAWorkloadExit78(t *testing.T) {
 	t.Cleanup(func() { launchers = prev })
 
 	cfg := &RunConfig{SandboxCfg: &sandbox.Config{ProxyEnabled: true, ProxyPort: 8123, GatewayIP: network.PastaGatewayIP}}
-	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil)
+	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg))
 
 	if errors.Is(err, ErrEgressLockdown) {
 		t.Fatalf("launch() error = %v, want no lockdown claim once the lockdown applied", err)
@@ -451,7 +451,7 @@ func TestBwrapLaunchNeighbouringExitCodesStayWorkloadStatuses(t *testing.T) {
 			t.Cleanup(func() { launchers = prev })
 
 			cfg := &RunConfig{SandboxCfg: &sandbox.Config{ProxyEnabled: true, ProxyPort: 8123, GatewayIP: network.PastaGatewayIP}}
-			err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil)
+			err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg))
 
 			var exitErr *CommandExitError
 			if !errors.As(err, &exitErr) {
@@ -491,7 +491,7 @@ func TestBwrapProxyLaunchAbortsWhenTheFirewallBinaryIsMissing(t *testing.T) {
 	t.Cleanup(func() { launchers = prev })
 
 	cfg := &RunConfig{SandboxCfg: &sandbox.Config{ProxyEnabled: true, ProxyPort: 8123, GatewayIP: network.PastaGatewayIP}}
-	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil)
+	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg))
 
 	if !errors.Is(err, ErrEgressPreflight) {
 		t.Fatalf("launch() error = %v, want it to wrap ErrEgressPreflight", err)
@@ -536,7 +536,7 @@ func TestBwrapProxyLaunchAbortsWhenTheProbeFails(t *testing.T) {
 	t.Cleanup(func() { launchers = prev })
 
 	cfg := &RunConfig{SandboxCfg: &sandbox.Config{ProxyEnabled: true, ProxyPort: 8123, GatewayIP: network.PastaGatewayIP}}
-	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil)
+	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg))
 
 	if !errors.Is(err, ErrEgressPreflight) {
 		t.Fatalf("launch() error = %v, want it to wrap ErrEgressPreflight", err)
@@ -576,7 +576,7 @@ func TestBwrapNonProxyLaunchNeedsNoFirewall(t *testing.T) {
 	}}
 	t.Cleanup(func() { launchers = prev })
 
-	if err := NewBwrapIsolator(BwrapConfig{}).launch(&RunConfig{SandboxCfg: &sandbox.Config{}}, nil, nil, nil, nil); err != nil {
+	if err := NewBwrapIsolator(BwrapConfig{}).launch(&RunConfig{SandboxCfg: &sandbox.Config{}}, nil, nil, nil, nil, nil); err != nil {
 		t.Fatalf("launch() error = %v, want a non-proxy launch to succeed with no firewall present", err)
 	}
 	if !launched {
@@ -600,7 +600,7 @@ func TestBwrapLaunchExecRunMapsExitStatus(t *testing.T) {
 	t.Cleanup(func() { launchers = prev })
 
 	cfg := &RunConfig{SandboxCfg: &sandbox.Config{}, HasActiveTools: true}
-	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil)
+	err := NewBwrapIsolator(BwrapConfig{}).launch(cfg, nil, nil, nil, nil, preflightFor(cfg))
 
 	var exitErr *CommandExitError
 	if !errors.As(err, &exitErr) {
@@ -768,4 +768,13 @@ func TestEgressMarkerDirWithoutResolvableHome(t *testing.T) {
 	if dir != want {
 		t.Errorf("egressMarkerDir() = %s, want %s", dir, want)
 	}
+}
+
+// preflightFor starts the egress preflight the way Run does, so a test that
+// calls launch directly exercises the same preflight wiring as a real launch.
+func preflightFor(cfg *RunConfig) func() egressPreflight {
+	if !cfg.SandboxCfg.ProxyEnabled {
+		return nil
+	}
+	return startEgressPreflight(cfg)
 }
