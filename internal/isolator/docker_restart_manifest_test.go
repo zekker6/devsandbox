@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -20,6 +21,13 @@ func TestBuildDocker_KeepContainer_RefreshManifestBeforeRestart(t *testing.T) {
 		{name: "running", running: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			// claudeSeedConfig empties PATH, and /bin/cp does not exist on
+			// NixOS, so the fake engine gets cp's resolved path.
+			cpPath, err := exec.LookPath("cp")
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("TEST_CP", cpPath)
 			cfg, original := claudeSeedConfig(t)
 			manifestPath := filepath.Join(cfg.SandboxRoot, overlayManifestFileName)
 			callsPath := filepath.Join(t.TempDir(), "calls")
@@ -35,7 +43,7 @@ func TestBuildDocker_KeepContainer_RefreshManifestBeforeRestart(t *testing.T) {
 case "$1:$3" in
   inspect:'{{.State.Running}}') printf '%s\n' "$TEST_RUNNING" ;;
   inspect:*) printf '%s\n' "$TEST_HASH" ;;
-  start:*) /bin/cp "$TEST_MANIFEST" "$TEST_SNAPSHOT" ;;
+  start:*) "$TEST_CP" "$TEST_MANIFEST" "$TEST_SNAPSHOT" ;;
   *) exit 1 ;;
 esac`)
 			d := newFakeEngineIsolator(bin)

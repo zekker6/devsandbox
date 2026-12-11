@@ -205,6 +205,45 @@ func TestBuilder_NixOSSystemBindings(t *testing.T) {
 	}
 }
 
+func TestBuilder_NixOSEtcStatic(t *testing.T) {
+	const storeEtc = "/nix/store/abc-etc/etc"
+	for _, tc := range []struct {
+		name        string
+		target      string
+		err         error
+		wantSymlink bool
+		wantErr     string
+	}{
+		{name: "store target", target: storeEtc, wantSymlink: true},
+		{name: "missing", err: os.ErrNotExist},
+		{name: "unresolvable", err: os.ErrPermission, wantErr: "resolve /etc/static"},
+		{name: "outside store", target: "/var/etc", wantErr: "outside /nix/store"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBuilder(&Config{})
+			b.addNixOSEtcStatic(func(path string) (string, error) {
+				if path != nixOSEtcStatic {
+					t.Fatalf("resolved %q, want %q", path, nixOSEtcStatic)
+				}
+				return tc.target, tc.err
+			})
+			err := b.Err()
+			if tc.wantErr == "" && err != nil {
+				t.Fatal(err)
+			}
+			if tc.wantErr != "" && (err == nil || !strings.Contains(err.Error(), tc.wantErr)) {
+				t.Fatalf("error = %v, want one containing %q", err, tc.wantErr)
+			}
+			args := b.Build()
+			i := slices.Index(args, "--symlink")
+			got := i >= 0 && i+2 < len(args) && args[i+1] == storeEtc && args[i+2] == nixOSEtcStatic
+			if got != tc.wantSymlink || (!tc.wantSymlink && i >= 0) {
+				t.Errorf("symlink %s -> %s present = %t, want %t: %v", nixOSEtcStatic, storeEtc, got, tc.wantSymlink, args)
+			}
+		})
+	}
+}
+
 func TestBuilder_NixOSSystemBindings_ManualStoreRule(t *testing.T) {
 	b := NewBuilder(&Config{})
 	b.addSystemBindings(func(string) (os.FileInfo, error) { return os.Stat(t.TempDir()) })

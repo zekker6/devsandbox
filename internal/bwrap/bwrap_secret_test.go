@@ -50,7 +50,13 @@ func testSecretArgsRM(t *testing.T) string {
 }
 
 func TestSecretArgsPrologue_IgnoresPoisonedPATH(t *testing.T) {
-	rmPath := filepath.Join(t.TempDir(), "system rm")
+	// The space is in the directory, not the link name: NixOS's rm is the
+	// coreutils multicall binary, which dispatches on its invoked basename.
+	rmDir := filepath.Join(t.TempDir(), "system bin")
+	if err := os.Mkdir(rmDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	rmPath := filepath.Join(rmDir, "rm")
 	if err := os.Symlink(testSecretArgsRM(t), rmPath); err != nil {
 		t.Fatal(err)
 	}

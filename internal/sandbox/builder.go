@@ -1,6 +1,7 @@
 package sandbox
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -22,6 +23,8 @@ const (
 	initialMountsCapacity = 64
 
 	nixStore = "/nix/store"
+	// nixOSEtcStatic links into the store; NixOS /etc entries point through it.
+	nixOSEtcStatic = "/etc/static"
 )
 
 // getCaller returns the name of the calling function (skipping n frames).
@@ -437,6 +440,7 @@ func (b *Builder) addSystemBindings(stat func(string) (os.FileInfo, error)) *Bui
 		b.ROBind(nixStore, nixStore)
 		b.ROBind(nixOSSystemProfile, nixOSSystemProfile)
 		b.ROBindIfExists("/usr", "/usr")
+		b.addNixOSEtcStatic(filepath.EvalSymlinks)
 	} else {
 		b.ROBind("/usr", "/usr")
 	}
@@ -450,6 +454,28 @@ func (b *Builder) addSystemBindings(stat func(string) (os.FileInfo, error)) *Bui
 	b.ROBindIfExists("/etc/alternatives", "/etc/alternatives")
 
 	return b
+}
+
+// addNixOSEtcStatic recreates NixOS's /etc/static link. Bound /etc entries
+// point through it - /etc/ssl/certs/ca-certificates.crt is a link to
+// /etc/static/ssl/certs/ca-certificates.crt - so without it every CA bundle
+// dangles and TLS fails outside proxy mode. The target is in the store, which
+// is already mounted, so the link exposes nothing new; a target outside the
+// store would, which is why it fails the build instead of being bound.
+func (b *Builder) addNixOSEtcStatic(resolve func(string) (string, error)) {
+	target, err := resolve(nixOSEtcStatic)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		b.err = fmt.Errorf("resolve %s: %w", nixOSEtcStatic, err)
+		return
+	}
+	if !isParentPath(nixStore, target) {
+		b.err = fmt.Errorf("%s resolves to %s, outside %s", nixOSEtcStatic, target, nixStore)
+		return
+	}
+	b.Symlink(target, nixOSEtcStatic)
 }
 
 func (b *Builder) addLibBinding(path, symlinkTarget string) {

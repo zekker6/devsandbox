@@ -10,7 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
-- bwrap can start shells installed in the NixOS system profile, such as Fish, and find system commands on `PATH`. It also uses the system profile for fallback Bash and can start proxy mode without `/bin/rm`. See [NixOS filesystem mounts](docs/sandboxing.md#nixos).
+- bwrap can start shells installed in the NixOS system profile, such as Fish, and find system commands on `PATH`. It also uses the system profile for fallback Bash and can start proxy mode without `/bin/rm`. HTTPS now also works outside proxy mode on NixOS: before, the system CA bundle was not readable in the sandbox, and curl, git, npm and pip failed with "unable to get local issuer certificate". See [NixOS filesystem mounts](docs/sandboxing.md#nixos).
 
 ## [v0.24.0](https://github.com/zekker6/devsandbox/releases/tag/v0.24.0) - 2026-12-02
 
