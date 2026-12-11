@@ -68,7 +68,7 @@ func NewDispatcherWithConfig(cfg DispatcherConfig) (*Dispatcher, error) {
 func newWriterFromConfig(r config.ReceiverConfig, globalAttrs map[string]string, errorLogger *ErrorLogger) (Writer, error) {
 	switch r.Type {
 	case "syslog":
-		return NewSyslogWriter(SyslogConfig{
+		return newAsyncSyslogWriter(SyslogConfig{
 			Facility:    r.Facility,
 			Tag:         r.Tag,
 			ErrorLogger: errorLogger,
@@ -79,7 +79,7 @@ func newWriterFromConfig(r config.ReceiverConfig, globalAttrs map[string]string,
 		if protocol == "" {
 			protocol = "udp"
 		}
-		return NewSyslogWriter(SyslogConfig{
+		return newAsyncSyslogWriter(SyslogConfig{
 			Network:     protocol,
 			Address:     r.Address,
 			Facility:    r.Facility,
@@ -130,6 +130,17 @@ func newWriterFromConfig(r config.ReceiverConfig, globalAttrs map[string]string,
 	default:
 		return nil, fmt.Errorf("unknown receiver type: %s", r.Type)
 	}
+}
+
+// newAsyncSyslogWriter connects to syslog and queues writes off the caller's
+// goroutine: log/syslog writes, and redials after a failed write, under its own
+// mutex with no timeout.
+func newAsyncSyslogWriter(cfg SyslogConfig) (Writer, error) {
+	sw, err := NewSyslogWriter(cfg)
+	if err != nil {
+		return nil, err
+	}
+	return newAsyncWriter(sw, "syslog", cfg.ErrorLogger), nil
 }
 
 // resolveOTLPHeaders merges static headers with header sources resolved from

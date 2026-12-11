@@ -26,12 +26,24 @@ type Entry struct {
 }
 
 // Writer is the interface for log destinations.
+//
+// Write runs on the caller's goroutine - a proxied response finishing, a
+// notice under the notice lock - so it must not block on I/O. A destination
+// whose transport can stall queues the entry and returns (see asyncWriter).
 type Writer interface {
 	// Write sends a log entry to the destination.
 	Write(entry *Entry) error
 
 	// Close flushes any buffered data and closes the writer.
 	Close() error
+}
+
+// resourceFieldsWriter is a Writer that carries the session fields once per
+// export, on the OTLP Resource, instead of on every entry. The Dispatcher hands
+// such a writer the fields and skips the per-entry merge for it.
+type resourceFieldsWriter interface {
+	Writer
+	SetResourceFields(fields map[string]any)
 }
 
 // Dispatcher fans out log entries to multiple writers.
@@ -53,43 +65,55 @@ func NewDispatcher() *Dispatcher {
 func (d *Dispatcher) AddWriter(w Writer) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	if rw, ok := w.(resourceFieldsWriter); ok && d.sessionFields != nil {
+		rw.SetResourceFields(d.sessionFields)
+	}
 	d.writers = append(d.writers, w)
 }
 
 // SetSessionFields stores per-session fields that are merged into every
 // dispatched Entry's Fields map at Write time. Per-event keys win on
-// collision, so this is a "fill the gaps" merge. Pass nil to clear.
+// collision, so this is a "fill the gaps" merge. A resourceFieldsWriter gets
+// them once as resource fields instead. Pass nil to clear.
 func (d *Dispatcher) SetSessionFields(fields map[string]any) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if fields == nil {
-		d.sessionFields = nil
-		return
+	var cp map[string]any
+	if fields != nil {
+		cp = make(map[string]any, len(fields))
+		maps.Copy(cp, fields)
 	}
-	cp := make(map[string]any, len(fields))
-	maps.Copy(cp, fields)
 	d.sessionFields = cp
+	for _, w := range d.writers {
+		if rw, ok := w.(resourceFieldsWriter); ok {
+			rw.SetResourceFields(cp)
+		}
+	}
 }
 
 // Write sends an entry to all registered writers, merging session fields
-// into a copy of entry.Fields beforehand. The caller-supplied entry is not
-// mutated. Errors from individual writers are ignored to ensure delivery to
-// other writers.
+// into a copy of entry.Fields for writers that carry them per entry. The
+// caller-supplied entry is not mutated. Errors from individual writers are
+// ignored to ensure delivery to other writers.
 func (d *Dispatcher) Write(entry *Entry) error {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
 
-	if len(d.sessionFields) > 0 {
-		merged := make(map[string]any, len(entry.Fields)+len(d.sessionFields))
-		maps.Copy(merged, d.sessionFields)
-		maps.Copy(merged, entry.Fields)
-		copyEntry := *entry
-		copyEntry.Fields = merged
-		entry = &copyEntry
-	}
-
+	var merged *Entry
 	for _, w := range d.writers {
-		_ = w.Write(entry)
+		if _, ok := w.(resourceFieldsWriter); ok || len(d.sessionFields) == 0 {
+			_ = w.Write(entry)
+			continue
+		}
+		if merged == nil {
+			fields := make(map[string]any, len(entry.Fields)+len(d.sessionFields))
+			maps.Copy(fields, d.sessionFields)
+			maps.Copy(fields, entry.Fields)
+			copyEntry := *entry
+			copyEntry.Fields = fields
+			merged = &copyEntry
+		}
+		_ = w.Write(merged)
 	}
 
 	return nil

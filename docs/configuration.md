@@ -1136,7 +1136,7 @@ tag = "devsandbox"
 
 ### OpenTelemetry (OTLP)
 
-Send logs to an OpenTelemetry collector.
+Send logs to an OpenTelemetry collector. Over HTTP, devsandbox sends binary protobuf (`Content-Type: application/x-protobuf`), the encoding every OTLP receiver accepts.
 
 #### HTTP Protocol
 
@@ -1218,7 +1218,7 @@ OTLP logs automatically include these resource attributes:
 | `service.dirty`      | `true` if built with uncommitted changes     |
 | `service.dirty_hash` | Hash of uncommitted changes (if dirty build) |
 
-Plus any custom attributes from `[logging.attributes]`.
+Plus any custom attributes from `[logging.attributes]`, and the [session fields](#per-entry-session-fields) once the session starts. A session field never replaces an attribute listed above.
 
 ### Multiple Receivers
 
@@ -1254,7 +1254,9 @@ tag = "devsandbox-audit"
 
 ### Logging Errors
 
-If remote logging fails (network issues, authentication errors, etc.), errors are logged locally to:
+Log delivery never holds up the sandbox. Syslog writes and OTLP exports run in the background, so a slow or unreachable receiver does not slow proxied requests or devsandbox's own output. While a receiver is stalled, up to 1024 syslog entries or 8 OTLP batches wait in memory. devsandbox drops newer entries and records how many it dropped. At exit, devsandbox waits up to 5 seconds for queued entries, then gives up and records what it did not deliver.
+
+If remote logging fails (network issues, authentication errors, dropped entries, etc.), errors are logged locally to:
 
 ```
 ~/.local/share/devsandbox/<project>/logs/internal/logging-errors.log
@@ -1288,7 +1290,7 @@ Every dispatched log entry - proxy request logs, isolator (`builder`/`mounts`/`d
 | `pid` | int | Wrapper process PID. |
 | `devsandbox_version` | string | Build-injected `internal/version.Version`. |
 
-These fields are injected by the dispatcher at write time. They appear on both OTLP (as record attributes) and syslog (inside the existing `Fields` JSON object - see "Syslog payload shape" below).
+These fields are injected by the dispatcher at write time. On OTLP they are [resource attributes](#otlp-resource-attributes), sent once per export rather than on every log record. On syslog they appear on every entry, inside the existing `Fields` JSON object - see "Syslog payload shape" below.
 
 #### Lifecycle events
 

@@ -48,6 +48,11 @@ type RequestLog struct {
 	FilterReason             string              `json:"filter_reason,omitempty"`
 	RedactionAction          string              `json:"redaction_action,omitempty"`
 	RedactionMatches         []string            `json:"redaction_matches,omitempty"`
+
+	// skipped is the log_skip decision, taken once per entry by skips.
+	// skipDecided tells an undecided entry apart from one that matched nothing.
+	skipped     bool
+	skipDecided bool
 }
 
 // RequestLogger writes HTTP request/response logs to rotating gzip-compressed files
@@ -127,7 +132,7 @@ func (rl *RequestLogger) RequestCount() int64 {
 // Log writes a request/response pair to the log and forwards to remote destinations.
 // Entries matching the skip engine are dropped: no file write, no dispatcher forward.
 func (rl *RequestLogger) Log(entry *RequestLog) error {
-	if rl.skipEngine != nil && rl.skipEngine.ShouldSkip(entry) {
+	if rl.skips(entry) {
 		return nil
 	}
 	rl.requestCount.Add(1)
@@ -151,6 +156,18 @@ func (rl *RequestLogger) Log(entry *RequestLog) error {
 	}
 
 	return writeErr
+}
+
+// skips reports whether entry matches a log_skip rule. LogRequest decides it
+// on the URL the request arrived with, before any capture, so a request the
+// user excluded does not pay for header and response body capture it would
+// throw away; an entry built elsewhere is decided on first use.
+func (rl *RequestLogger) skips(entry *RequestLog) bool {
+	if !entry.skipDecided {
+		entry.skipped = rl.skipEngine.ShouldSkip(entry)
+		entry.skipDecided = true
+	}
+	return entry.skipped
 }
 
 // toLogEntry converts a RequestLog to a logging.Entry for remote forwarding.
@@ -215,8 +232,13 @@ func (rl *RequestLogger) LogRequest(req *http.Request) (*RequestLog, []byte) {
 		Method:    req.Method,
 		URL:       urlStr,
 	}
-	entry.RequestHeaders, entry.RequestHeadersTruncated = captureHeaders(req.Header)
+	if !rl.skips(entry) {
+		entry.RequestHeaders, entry.RequestHeadersTruncated = captureHeaders(req.Header)
+	}
 
+	// The body prefix is captured even for a skipped entry: ask mode shows it
+	// in the approval prompt.
+	//
 	// Capture a bounded prefix of the request body rather than buffering it
 	// whole. LogRequest runs before any filter decision, so an unbounded
 	// io.ReadAll here lets a sandboxed client exhaust host memory - the proxy
@@ -224,8 +246,10 @@ func (rl *RequestLogger) LogRequest(req *http.Request) (*RequestLog, []byte) {
 	// have refused, and a body that never ends holds the handler forever. What
 	// the capture read is replayed ahead of the unread remainder, so upstream
 	// still receives the body intact.
+	// http.NoBody is what net/http and goproxy hand over for a GET, HEAD or
+	// DELETE; capturing it would start a goroutine and a timer to read nothing.
 	var reqBody []byte
-	if req.Body != nil {
+	if req.Body != nil && req.Body != http.NoBody {
 		capture := newBodyCapture(req.Body, rl.maxBodyBytes)
 		reqBody, entry.RequestBodyTruncated = capture.wait(req.Context(), rl.bodyCaptureTimeout)
 		entry.RequestBody = reqBody
@@ -403,6 +427,9 @@ func (rl *RequestLogger) LogResponse(entry *RequestLog, resp *http.Response, sta
 // goproxy strip Content-Length and switch to chunked, breaking OCI/registry
 // clients), 1xx informational/upgrade responses, and empty bodies.
 func (rl *RequestLogger) LogResponseStreaming(entry *RequestLog, resp *http.Response, startTime time.Time) {
+	if rl.skips(entry) {
+		return
+	}
 	entry.Duration = time.Since(startTime)
 
 	if resp == nil {

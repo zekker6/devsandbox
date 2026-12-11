@@ -273,3 +273,56 @@ func BenchmarkDispatcherWrite(b *testing.B) {
 		_ = d.Write(entry)
 	}
 }
+
+// resourceWriter is a memWriter that takes session fields as resource fields.
+type resourceWriter struct {
+	memWriter
+	mu       sync.Mutex
+	resource map[string]any
+}
+
+func (r *resourceWriter) SetResourceFields(fields map[string]any) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.resource = fields
+}
+
+func TestDispatcher_ResourceFieldsWriterGetsFieldsOnceNotPerEntry(t *testing.T) {
+	d := NewDispatcher()
+	early := &resourceWriter{}
+	d.AddWriter(early)
+	mw := &memWriter{}
+	d.AddWriter(mw)
+	d.SetSessionFields(map[string]any{"session_id": "s1"})
+	late := &resourceWriter{}
+	d.AddWriter(late)
+
+	if err := d.Write(&Entry{Message: "x", Fields: map[string]any{"component": "c"}}); err != nil {
+		t.Fatal(err)
+	}
+
+	for name, rw := range map[string]*resourceWriter{"added before": early, "added after": late} {
+		rw.mu.Lock()
+		if rw.resource["session_id"] != "s1" {
+			t.Errorf("%s SetSessionFields: resource = %v, want session_id=s1", name, rw.resource)
+		}
+		rw.mu.Unlock()
+		got := rw.snapshot()
+		if len(got) != 1 {
+			t.Fatalf("%s: got %d entries, want 1", name, len(got))
+		}
+		if _, ok := got[0].Fields["session_id"]; ok {
+			t.Errorf("%s: session_id merged into the entry: %v", name, got[0].Fields)
+		}
+	}
+	if got := mw.snapshot(); got[0].Fields["session_id"] != "s1" {
+		t.Errorf("per-entry writer lost the merge: %v", got[0].Fields)
+	}
+
+	d.SetSessionFields(nil)
+	early.mu.Lock()
+	defer early.mu.Unlock()
+	if early.resource != nil {
+		t.Errorf("SetSessionFields(nil) did not clear resource fields: %v", early.resource)
+	}
+}

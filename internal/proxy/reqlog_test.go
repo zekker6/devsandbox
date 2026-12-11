@@ -1054,3 +1054,68 @@ func TestLogResponse_BoundsHeaders(t *testing.T) {
 		t.Error("the oversized response header was recorded")
 	}
 }
+
+func TestLogRequest_NoBodyIsNotCaptured(t *testing.T) {
+	rl, err := NewRequestLogger(t.TempDir(), nil, false, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rl.Close() }()
+
+	req, err := http.NewRequest(http.MethodGet, "https://example.com/x", http.NoBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, body := rl.LogRequest(req); body != nil {
+		t.Errorf("captured body = %q, want nil", body)
+	}
+	if req.Body != http.NoBody {
+		t.Errorf("req.Body replaced with %T; an empty body was run through a capture", req.Body)
+	}
+}
+
+func TestRequestLogger_SkippedRequestSkipsCapture(t *testing.T) {
+	dir := t.TempDir()
+	skipEngine, err := NewLogSkipEngine(&LogSkipConfig{Rules: []LogSkipRule{
+		{Pattern: "telemetry.example.com", Type: PatternTypeExact},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rl, err := NewRequestLogger(dir, nil, false, skipEngine)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = rl.Close() }()
+
+	req, err := http.NewRequest(http.MethodPost, "https://telemetry.example.com/v1/traces", strings.NewReader("payload"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("User-Agent", "x")
+	entry, body := rl.LogRequest(req)
+	if entry.RequestHeaders != nil {
+		t.Errorf("headers captured for a skipped request: %v", entry.RequestHeaders)
+	}
+	// Ask mode still needs the body preview.
+	if string(body) != "payload" {
+		t.Errorf("body = %q, want the captured prefix", body)
+	}
+
+	upstream := io.NopCloser(strings.NewReader("response"))
+	resp := &http.Response{StatusCode: 200, Header: http.Header{}, Body: upstream, Request: req}
+	rl.LogResponseStreaming(entry, resp, time.Now())
+	if resp.Body != upstream {
+		t.Errorf("response body wrapped for a skipped request (%T)", resp.Body)
+	}
+
+	if err := rl.Log(entry); err != nil {
+		t.Fatal(err)
+	}
+	if got := readActiveLogFile(t, dir); got != "" {
+		t.Errorf("skipped request was logged: %q", got)
+	}
+	if n := rl.RequestCount(); n != 0 {
+		t.Errorf("RequestCount = %d, want 0", n)
+	}
+}

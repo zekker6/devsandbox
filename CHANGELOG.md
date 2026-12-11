@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.24.0...HEAD)
 
+### Breaking Changes
+
+- OTLP log receivers now get the session fields (`session_id`, `sandbox_name`, `project_dir` and the others) as resource attributes, once per export, instead of on every log record. This makes each export smaller. Update the queries and dashboards that read these fields: a backend that prefixes attributes now has them as `resource.attribute.session_id` instead of `log.attribute.session_id`. Syslog entries do not change. See [Per-entry session fields](docs/configuration.md#per-entry-session-fields).
+
 ### Added
 
 - `cpu_weight` in `[sandbox.resources]` lowers the sandbox's CPU priority against your other apps on bwrap. A sandbox that runs large task batches then leaves your desktop responsive while the CPU is busy, and still uses all of the CPU when nothing else needs it. Set `cpu_weight = "idle"` to run the sandbox only when your other apps leave the CPU free, which also keeps audio and other latency-sensitive apps from skipping under load (Linux 5.15 or newer). docker and krun warn and skip the setting. See [CPU priority](docs/configuration.md#cpu-priority).
@@ -13,10 +17,14 @@ All notable changes to this project will be documented in this file.
 
 - Startup prints fewer lines. In proxy mode, the proxy address and a busy requested port now share one line, and the CA certificate path is no longer printed. See [CA Certificate](docs/proxy.md#ca-certificate) for where to find it. The Docker socket proxy warning is now one line.
 - Launches start faster, most of all in proxy mode and with resource limits. devsandbox now remembers that the host passed the firewall and systemd checks and skips them on later launches, until the next reboot, a change to the checked host binaries, or a devsandbox upgrade that changes the checked firewall rules. `devsandbox doctor` still runs every check live, and `devsandbox sandboxes prune` removes results from earlier boots. See [Pruning Sandboxes](docs/sandboxing.md#pruning-sandboxes).
+- OTLP receivers over HTTP now get binary protobuf instead of JSON, which is smaller and is the encoding every OTLP receiver must accept. See [OpenTelemetry (OTLP)](docs/configuration.md#opentelemetry-otlp).
+- The proxy uses less memory and CPU for requests without a body, such as GET, and for hosts you exclude with `log_skip`. It no longer captures headers or response bodies that it does not log. See [Skipping Log Entries](docs/proxy.md#skipping-log-entries).
 - New proxy CA certificates use an ECDSA P-256 key instead of RSA-4096. devsandbox creates the CA before the sandbox starts, and an RSA-4096 key took up to a second or more to generate, so the first proxy launch paused before the shell appeared. An ECDSA key generates almost instantly. With MITM enabled, the first request to each new host is also faster, because its certificate gets an ECDSA key too. An existing CA keeps working unchanged. If a tool cannot verify ECDSA certificates, set `proxy.ca_key_type = "rsa"` and remove the sandbox's `.ca` directory. See [Proxy CA Key Type](docs/configuration.md#proxy-ca-key-type).
 
 ### Fixed
 
+- A slow or unreachable remote syslog server, most of all over TCP, could hold every proxied request and devsandbox's own messages for minutes. Syslog delivery now runs in the background. If the receiver falls behind, devsandbox drops the entries that do not fit and records the count in `logging-errors.log`. See [Logging Errors](docs/configuration.md#logging-errors).
+- OTLP receivers often did not get the last batch of logs, including `session.end`, because devsandbox exited before sending it. devsandbox now waits up to 5 seconds at exit to deliver it. A stalled collector no longer causes background sends to pile up. See [Logging Errors](docs/configuration.md#logging-errors).
 - bwrap can start shells installed in the NixOS system profile, such as Fish, and find system commands on `PATH`. It also uses the system profile for fallback Bash and can start proxy mode without `/bin/rm`. HTTPS now also works outside proxy mode on NixOS: before, the system CA bundle was not readable in the sandbox, and curl, git, npm and pip failed with "unable to get local issuer certificate". See [NixOS filesystem mounts](docs/sandboxing.md#nixos).
 
 ## [v0.24.0](https://github.com/zekker6/devsandbox/releases/tag/v0.24.0) - 2026-12-02
