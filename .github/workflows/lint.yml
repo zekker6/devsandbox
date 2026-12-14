@@ -99,7 +99,11 @@ jobs:
         with:
           install: true
 
+      # mise-action uses its token only inside the action, so this step would
+      # hit the GitHub API anonymously and get rate-limited (HTTP 403).
       - name: Install CI tools via mise
+        env:
+          MISE_GITHUB_TOKEN: ${{ github.token }}
         run: |
           cp .mise.ci.toml .mise.toml
           mise install
