@@ -3,6 +3,7 @@ package sandbox
 import (
 	"bytes"
 	"devsandbox/internal/proxyenv"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
@@ -154,6 +155,8 @@ func TestBuilder_AddBaseArgs(t *testing.T) {
 }
 
 func TestBuilder_NixOSSystemBindings(t *testing.T) {
+	t.Setenv("USER", "")
+	t.Setenv("XDG_STATE_HOME", "")
 	const profile = "/run/current-system/sw"
 	const store = "/nix/store"
 
@@ -239,6 +242,47 @@ func TestBuilder_NixOSEtcStatic(t *testing.T) {
 			got := i >= 0 && i+2 < len(args) && args[i+1] == storeEtc && args[i+2] == nixOSEtcStatic
 			if got != tc.wantSymlink || (!tc.wantSymlink && i >= 0) {
 				t.Errorf("symlink %s -> %s present = %t, want %t: %v", nixOSEtcStatic, storeEtc, got, tc.wantSymlink, args)
+			}
+		})
+	}
+}
+
+func TestBuilder_Localtime(t *testing.T) {
+	const localtime = "/etc/localtime"
+	const nixZone = "/nix/store/abc-tzdata/share/zoneinfo/Asia/Tbilisi"
+	const zone = "/usr/share/zoneinfo/Europe/Berlin"
+	bind := []string{"--ro-bind", localtime, localtime}
+
+	for _, tc := range []struct {
+		name    string
+		nixOS   bool
+		target  string
+		err     error
+		want    []string
+		wantErr error
+	}{
+		{name: "system zone", target: zone, want: []string{"--symlink", zone, localtime}},
+		{name: "NixOS zone", nixOS: true, target: nixZone, want: []string{"--symlink", nixZone, localtime}},
+		{name: "store not mounted", target: nixZone, want: bind},
+		{name: "unmounted zone", nixOS: true, target: "/opt/share/zoneinfo/Asia/Tbilisi", want: bind},
+		{name: "plain file", target: localtime, want: bind},
+		{name: "missing", err: os.ErrNotExist},
+		{name: "unresolvable", err: os.ErrPermission, wantErr: os.ErrPermission},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			b := NewBuilder(&Config{})
+			b.nixOS = tc.nixOS
+			b.addLocaltime(func(path string) (string, error) {
+				if path != localtime {
+					t.Fatalf("resolved %q, want %q", path, localtime)
+				}
+				return tc.target, tc.err
+			})
+			if !errors.Is(b.Err(), tc.wantErr) {
+				t.Errorf("error = %v, want %v", b.Err(), tc.wantErr)
+			}
+			if got := b.Build(); !slices.Equal(got, tc.want) {
+				t.Errorf("args = %v, want %v", got, tc.want)
 			}
 		})
 	}

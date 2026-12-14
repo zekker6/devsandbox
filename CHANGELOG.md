@@ -10,6 +10,7 @@ All notable changes to this project will be documented in this file.
 
 ### Added
 
+- On NixOS, bwrap now finds commands and shells installed in [user profiles](docs/sandboxing.md#nixos), including Home Manager packages, without sharing the host Nix daemon.
 - `cpu_weight` in `[sandbox.resources]` lowers the sandbox's CPU priority against your other apps on bwrap. A sandbox that runs large task batches then leaves your desktop responsive while the CPU is busy, and still uses all of the CPU when nothing else needs it. Set `cpu_weight = "idle"` to run the sandbox only when your other apps leave the CPU free, which also keeps audio and other latency-sensitive apps from skipping under load (Linux 5.15 or newer). docker and krun warn and skip the setting. See [CPU priority](docs/configuration.md#cpu-priority).
 - `DEVSANDBOX_DEBUG=1` now prints how long each startup step took, on bwrap, docker and krun, so you can see what makes a launch slow. See [Debug Mode](docs/sandboxing.md#debug-mode).
 
@@ -23,6 +24,8 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- On NixOS, named time zones now work in bwrap. Previously, `date` could report a zero offset and Python could raise `ZoneInfoNotFoundError`. See [NixOS mounts](docs/sandboxing.md#nixos).
+- Node.js could return `undefined` for the time zone name even when the UTC offset was correct. With bwrap, Node.js now reads the name when the host's `/etc/localtime` links to a system zone file, including on NixOS. See [Local time](docs/sandboxing.md#local-time).
 - A slow or unreachable remote syslog server, most of all over TCP, could hold every proxied request and devsandbox's own messages for minutes. Syslog delivery now runs in the background. If the receiver falls behind, devsandbox drops the entries that do not fit and records the count in `logging-errors.log`. See [Logging Errors](docs/configuration.md#logging-errors).
 - OTLP receivers often did not get the last batch of logs, including `session.end`, because devsandbox exited before sending it. devsandbox now waits up to 5 seconds at exit to deliver it. A stalled collector no longer causes background sends to pile up. See [Logging Errors](docs/configuration.md#logging-errors).
 - bwrap can start shells installed in the NixOS system profile, such as Fish, and find system commands on `PATH`. It also uses the system profile for fallback Bash and can start proxy mode without `/bin/rm`. HTTPS now also works outside proxy mode on NixOS: before, the system CA bundle was not readable in the sandbox, and curl, git, npm and pip failed with "unable to get local issuer certificate". See [NixOS filesystem mounts](docs/sandboxing.md#nixos).

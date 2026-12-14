@@ -132,14 +132,34 @@ Bubblewrap creates a new mount namespace with selective bind mounts:
 └── /path/to/project          → Host project directory (read/write)
 ```
 
+#### Local time
+
+When the host's `/etc/localtime` resolves to a file under `/usr/share/zoneinfo` or in the NixOS store's `share/zoneinfo` directory, bwrap creates a link to that file. Node.js can then report the time zone name, such as `Asia/Tbilisi`, without a `TZ` setting.
+
+For a plain file or a target outside these directories, bwrap mounts `/etc/localtime` read-only. Programs can still read the UTC offset, but they might not find the zone name.
+
 #### NixOS
 
 When `/run/current-system/sw` exists as a directory, bwrap mounts it and `/nix/store` read-only at their original paths.
 This lets a shell such as `/run/current-system/sw/bin/fish` find its executable and libraries. devsandbox adds
 `/run/current-system/sw/bin` to the sandbox `PATH` so commands installed in the system profile are also available.
+Before the system profile, bwrap searches the `bin` directories of these user profiles in order:
+
+- `~/.nix-profile`
+- `$XDG_STATE_HOME/nix/profile` if the host uses a custom absolute state directory
+- `~/.local/state/nix/profile`
+- `/etc/profiles/per-user/$USER`
+
+Only directories that resolve inside `/nix/store` are used. The sandbox uses their resolved paths, not the host profile links.
+This makes commands installed with `nix profile` or Home Manager available without sharing the host Nix daemon or database.
+The mise shims and `~/.local/bin` still take precedence. Start a new sandbox to pick up a changed profile.
+
 If `$SHELL` is unset or names a shell other than Bash, Fish, or Zsh, devsandbox uses `/run/current-system/sw/bin/bash`.
 devsandbox also creates the `/etc/static` link to the store, because the system CA bundle in `/etc/ssl/certs` points
 through it. If `/etc/static` points outside `/nix/store`, the sandbox does not start.
+
+When `/etc/zoneinfo` or `/etc/static/zoneinfo` resolves into the store, bwrap links `/etc/zoneinfo` to that directory
+and sets `TZDIR`, `PYTHONTZPATH`, and `ZONEINFO` to `/etc/zoneinfo`. This lets programs such as `date`, Python, and Go look up named zones independently of the local time zone.
 
 In proxy mode, devsandbox uses a host `rm` at `/bin/rm` or `/run/current-system/sw/bin/rm` to remove its private proxy argument file. It does not search `PATH` for `rm`. If neither path has an executable `rm`, or if removal fails, the sandbox does not start.
 

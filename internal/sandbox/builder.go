@@ -58,6 +58,7 @@ type Builder struct {
 	args           []string
 	overlaySrcSeen bool // tracks if OverlaySrc was called before overlay mount
 	nixOS          bool
+	nixUserBins    []string
 	mounts         []mountInfo
 	customMounts   map[string]mounts.Rule
 	err            error // captures errors from build steps (e.g., critical tool setup failures)
@@ -463,6 +464,7 @@ func (b *Builder) addSystemBindings(stat func(string) (os.FileInfo, error)) *Bui
 		b.ROBind(nixOSSystemProfile, nixOSSystemProfile)
 		b.ROBindIfExists("/usr", "/usr")
 		b.addNixOSEtcStatic(filepath.EvalSymlinks)
+		b.addNixOSPaths(resolveNixOSDir)
 	} else {
 		b.ROBind("/usr", "/usr")
 	}
@@ -531,18 +533,31 @@ func (b *Builder) AddNetworkBindings() *Builder {
 }
 
 func (b *Builder) AddLocaleBindings() *Builder {
-	localeFiles := []string{
-		"/etc/locale.gen",
-		"/etc/localtime",
-	}
-
-	for _, f := range localeFiles {
-		b.ROBindIfExists(f, f)
-	}
-
+	b.ROBindIfExists("/etc/locale.gen", "/etc/locale.gen")
 	b.ROBindIfExists("/usr/share/zoneinfo", "/usr/share/zoneinfo")
-
+	b.addLocaltime(filepath.EvalSymlinks)
 	return b
+}
+
+// A file bind hides the zone name that ICU reads from the /etc/localtime
+// link. Recreate the link only for zone files already mounted read-only.
+func (b *Builder) addLocaltime(resolve func(string) (string, error)) {
+	const localtime = "/etc/localtime"
+	target, err := resolve(localtime)
+	if errors.Is(err, os.ErrNotExist) {
+		return
+	}
+	if err != nil {
+		b.err = fmt.Errorf("resolve %s: %w", localtime, err)
+		return
+	}
+
+	if isParentPath("/usr/share/zoneinfo", target) ||
+		(b.nixOS && isParentPath(nixStore, target) && strings.Contains(target, "/share/zoneinfo/")) {
+		b.Symlink(target, localtime)
+		return
+	}
+	b.ROBind(localtime, localtime)
 }
 
 func (b *Builder) AddCABindings() *Builder {
@@ -1267,6 +1282,9 @@ func (b *Builder) AddEnvironment() *Builder {
 
 	path := fmt.Sprintf("%s/.local/share/mise/shims:%s/.local/bin", home, home)
 	if b.nixOS {
+		for _, bin := range b.nixUserBins {
+			path += ":" + bin
+		}
 		path += ":" + nixOSSystemProfile + "/bin"
 	}
 	b.SetEnv("PATH", path+":/usr/local/bin:/usr/bin:/bin")
