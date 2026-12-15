@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"io"
 	"os"
+	"path/filepath"
 	"reflect"
 	"testing"
 
@@ -40,6 +41,47 @@ func TestToolsCheck_ReportsConfigPaths(t *testing.T) {
 	}
 	if !reflect.DeepEqual(results[0].ConfigPaths, want) {
 		t.Errorf("config_paths = %v, want %v", results[0].ConfigPaths, want)
+	}
+}
+
+// The CLI must read [tools.*] like a launch does: an unconfigured registry
+// singleton checked the docker default /run/docker.sock and reported a host
+// with a configured rootless socket as having no Docker at all.
+func TestToolsCheck_AppliesToolConfig(t *testing.T) {
+	configHome := t.TempDir()
+	socket := filepath.Join(t.TempDir(), "docker.sock")
+	if err := os.WriteFile(socket, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfgPath := filepath.Join(configHome, "devsandbox", "config.toml")
+	if err := os.MkdirAll(filepath.Dir(cfgPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	body := "[tools.docker]\nenabled = true\nsocket = \"" + socket + "\"\n"
+	if err := os.WriteFile(cfgPath, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("XDG_CONFIG_HOME", configHome)
+	t.Chdir(t.TempDir())
+	t.Cleanup(func() {
+		tools.Get("docker").(tools.ToolWithConfig).Configure(tools.GlobalConfig{}, nil)
+	})
+
+	var results []struct {
+		Name        string   `json:"name"`
+		Available   bool     `json:"available"`
+		ConfigPaths []string `json:"config_paths"`
+		Issues      []string `json:"issues"`
+	}
+	if err := json.Unmarshal(runToolsCheckJSON(t, "docker"), &results); err != nil {
+		t.Fatalf("decode --json output: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("results = %+v, want one entry for docker", results)
+	}
+	got := results[0]
+	if !got.Available || !reflect.DeepEqual(got.ConfigPaths, []string{socket}) {
+		t.Errorf("docker = %+v, want available with config_paths [%s]", got, socket)
 	}
 }
 

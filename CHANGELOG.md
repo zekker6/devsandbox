@@ -24,6 +24,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- `devsandbox tools check`, `tools info` and `tools list` now read the `[tools.*]` sections of your config. Previously they used each tool's defaults, so `tools check docker` reported Docker as not available at `/run/docker.sock` even when `[tools.docker] socket` named a socket that exists, such as a rootless Docker socket. See [Checking Docker Status](docs/tools.md#checking-docker-status).
 - On NixOS, named time zones now work in bwrap. Previously, `date` could report a zero offset and Python could raise `ZoneInfoNotFoundError`. See [NixOS mounts](docs/sandboxing.md#nixos).
 - Node.js could return `undefined` for the time zone name even when the UTC offset was correct. With bwrap, Node.js now reads the name when the host's `/etc/localtime` links to a system zone file, including on NixOS. See [Local time](docs/sandboxing.md#local-time).
 - A slow or unreachable remote syslog server, most of all over TCP, could hold every proxied request and devsandbox's own messages for minutes. Syslog delivery now runs in the background. If the receiver falls behind, devsandbox drops the entries that do not fit and records the count in `logging-errors.log`. See [Logging Errors](docs/configuration.md#logging-errors).

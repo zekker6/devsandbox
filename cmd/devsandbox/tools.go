@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
+	"devsandbox/internal/config"
 	"devsandbox/internal/sandbox/tools"
 )
 
@@ -27,6 +28,27 @@ func color(code, text string) string {
 		return text
 	}
 	return code + text + "\033[0m"
+}
+
+// configureTools applies the [tools.*] config sections to the registry tools,
+// as a launch does. Without it every tool reports its built-in defaults: the
+// docker tool checked /run/docker.sock while the config named another socket.
+func configureTools(homeDir string) error {
+	appCfg, _, projectDir, err := config.LoadConfig()
+	if err != nil {
+		return fmt.Errorf("failed to load config: %w", err)
+	}
+	globalCfg := tools.GlobalConfig{
+		DefaultMountMode: appCfg.Overlay.GetDefault(),
+		ProjectDir:       projectDir,
+		HomeDir:          homeDir,
+	}
+	for _, tool := range tools.All() {
+		if configurable, ok := tool.(tools.ToolWithConfig); ok {
+			configurable.Configure(globalCfg, config.ToolSection(appCfg.Tools, tool.Name()))
+		}
+	}
+	return nil
 }
 
 func newToolsCmd() *cobra.Command {
@@ -95,6 +117,9 @@ func newToolsListCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			homeDir, err := os.UserHomeDir()
 			if err != nil {
+				return err
+			}
+			if err := configureTools(homeDir); err != nil {
 				return err
 			}
 
@@ -167,6 +192,9 @@ func newToolsInfoCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if err := configureTools(homeDir); err != nil {
+				return err
+			}
 
 			// Determine sandbox home (use a placeholder for display)
 			sandboxHome := filepath.Join(homeDir, ".local/share/devsandbox/<project>/home")
@@ -231,6 +259,9 @@ func newToolsCheckCmd() *cobra.Command {
 		RunE: func(cmd *cobra.Command, args []string) error {
 			homeDir, err := os.UserHomeDir()
 			if err != nil {
+				return err
+			}
+			if err := configureTools(homeDir); err != nil {
 				return err
 			}
 
