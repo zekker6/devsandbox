@@ -5,12 +5,17 @@ on:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+'
 
-permissions:
-  contents: write
-  packages: write
-
 jobs:
+  macos:
+    permissions:
+      contents: read
+    uses: ./.github/workflows/macos.yml
+
   goreleaser:
+    needs: macos
+    permissions:
+      contents: write
+      packages: write
     runs-on: ubuntu-26.04
     steps:
       - name: Checkout

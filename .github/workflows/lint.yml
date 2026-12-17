@@ -42,6 +42,9 @@ jobs:
       - name: Run build
         run: task build
 
+      - name: Compile binaries and tests for all release targets
+        run: task cross-build cross-test
+
   docs:
     name: Docs Site Links
     runs-on: ubuntu-26.04
@@ -120,26 +123,3 @@ jobs:
 
       - name: Run e2e tests
         run: task test:e2e
-
-  macos:
-    name: macOS Unit Tests
-    runs-on: macos-26
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-        with:
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7
-        with:
-          go-version-file: go.mod
-          cache: true
-
-      - name: Install mise
-        uses: jdx/mise-action@138657d3802327733c2c415677eb495ff96a46ca # v5
-        with:
-          install: true
-
-      - name: Run unit tests
-        run: task test
