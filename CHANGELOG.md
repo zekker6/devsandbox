@@ -12,6 +12,7 @@ All notable changes to this project will be documented in this file.
 
 - On NixOS, bwrap now finds commands and shells installed in [user profiles](docs/sandboxing.md#nixos), including Home Manager packages, without sharing the host Nix daemon.
 - `cpu_weight` in `[sandbox.resources]` lowers the sandbox's CPU priority against your other apps on bwrap. A sandbox that runs large task batches then leaves your desktop responsive while the CPU is busy, and still uses all of the CPU when nothing else needs it. Set `cpu_weight = "idle"` to run the sandbox only when your other apps leave the CPU free, which also keeps audio and other latency-sensitive apps from skipping under load (Linux 5.15 or newer). docker and krun warn and skip the setting. See [CPU priority](docs/configuration.md#cpu-priority).
+- Added support for herdr-core (`hc`) terminals, the kind the Herdr desktop app shows. List a program in `[tools.hc] commands` in your global config, and sandboxed code can start exactly that program in a new host terminal and wait for it to end - for example a wrapper script of yours that opens a review overlay. Nothing is permitted until you list a command, and other terminals, host files and other machines stay out of reach. See [herdr-core (hc) Terminal Runtime](docs/tools.md#herdr-core-hc-terminal-runtime).
 - `DEVSANDBOX_DEBUG=1` now prints how long each startup step took, on bwrap, docker and krun, so you can see what makes a launch slow. See [Debug Mode](docs/sandboxing.md#debug-mode).
 
 ### Changed

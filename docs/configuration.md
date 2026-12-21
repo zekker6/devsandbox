@@ -35,6 +35,7 @@ This creates `~/.config/devsandbox/config.toml` with documented defaults.
 | `[tools.portal]` | `notifications` | [Tool Settings](#tool-specific-configuration) |
 | `[tools.kitty]` | `mode`, `extra_capabilities` | [Kitty Terminal](tools.md#kitty-terminal) |
 | `[tools.herdr]` | `mode` | [herdr Terminal Workspace](tools.md#herdr-terminal-workspace) |
+| `[tools.hc]` | `commands` (global config only) | [herdr-core (hc) Terminal Runtime](tools.md#herdr-core-hc-terminal-runtime) |
 | `[tools.zellij]` | `enabled` | [Zellij Terminal Multiplexer](tools.md#zellij-terminal-multiplexer) |
 | `[shell_wrappers]` | `commands` | [Shell Wrappers](#shell-wrappers) |
 | `[logging]` | `attributes`, `receivers` | [Remote Logging](#remote-logging) |

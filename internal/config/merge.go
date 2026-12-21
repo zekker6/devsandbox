@@ -328,7 +328,36 @@ func mergeProjectConfig(base, local *Config) *Config {
 	}
 	merged.Sandbox.MaxAge = base.Sandbox.MaxAge
 
+	// Every [tools.hc] commands entry is a program the sandbox may start on the
+	// host, so the file the sandbox can write must not add one.
+	keepHostHcCommands(base, local, merged)
+
 	return merged
+}
+
+// keepHostHcCommands restores base's [tools.hc] commands in merged, and warns
+// when local tried to set the key.
+func keepHostHcCommands(base, local, merged *Config) {
+	const tool, key = "hc", "commands"
+	section := func(c *Config) map[string]any {
+		m, _ := c.Tools[tool].(map[string]any)
+		return m
+	}
+	if _, set := section(local)[key]; !set {
+		return
+	}
+	notice.Warn("tools.hc.commands in %s is ignored; it is a host-level setting, "+
+		"read from %s and its includes only", LocalConfigFile, ConfigPath())
+
+	// mergeToolsConfig may have handed back local's own map; do not write it.
+	out := maps.Clone(section(merged))
+	if hostValue, ok := section(base)[key]; ok {
+		out[key] = hostValue
+	} else {
+		delete(out, key)
+	}
+	merged.Tools = maps.Clone(merged.Tools)
+	merged.Tools[tool] = out
 }
 
 // sortedUnion returns the distinct values of a and b in sorted order, in a new

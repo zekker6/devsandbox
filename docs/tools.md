@@ -1198,6 +1198,111 @@ The second socket path exists because a few subcommands bypass the environment v
 
 Run `devsandbox tools check herdr` to confirm the tool is detected and see the active mode and capabilities.
 
+## herdr-core (hc) Terminal Runtime
+
+When devsandbox starts in a [herdr-core](https://herdr.dev) terminal - the terminals the Herdr desktop app shows, driven by the `hc` CLI - it can run a **filtering proxy** for the herdr-core socket. The host socket is **not** bind-mounted into the sandbox; only the proxy socket is. Sandboxed code can do one thing through it: start a program **you listed** in a new terminal and follow that terminal until it ends.
+
+Nothing is listed by default, so the proxy is off until you configure it.
+
+This is a different program from the [herdr terminal workspace](#herdr-terminal-workspace) above, with a different socket and protocol. A herdr-core terminal sets `HC_TERMINAL_ID` and does not set `HERDR_ENV`, so the herdr proxy does not start there.
+
+### Why filtering is necessary
+
+herdr-core runs any program on the host (`terminal.run`, `machine.exec`), reads any terminal's screen (`terminal.read`), types into any terminal (`terminal.send`, `terminal.keys`), reads and writes host files (`file.*`), and reaches other machines over SSH (`machine.*`). None of that is reachable through the proxy.
+
+### Configuration
+
+```toml
+# ~/.config/devsandbox/config.toml
+[tools.hc]
+commands = ["/home/you/.local/libexec/devsandbox-review"]
+```
+
+Each entry is the absolute path of one program on the host. A launch from the sandbox must name one of them exactly as written; the sandbox chooses the arguments and nothing else.
+
+**`commands` is a host-level setting.** It is read from the global config and its includes. A `commands` key in a project `.devsandbox.toml` is ignored with a warning, because the sandbox can write that file.
+
+An entry is ignored, with a warning that names it, when:
+
+- it is not a clean absolute path, or does not name an executable file;
+- the file is in a directory the sandbox can write at the same path: the project directory or the [shared temp directory](#shared-temp-directory). An entry that is a symlink to such a file is refused too.
+
+A file inside your home directory is safe in this sense: the sandbox sees an overlay of the home, and what it writes there does not reach the host.
+
+### Activation
+
+The proxy starts when all of:
+
+1. `commands` holds an entry that was not ignored.
+2. `HC_TERMINAL_ID` is set on the host (that is, devsandbox runs in a herdr-core terminal).
+3. The `hc` binary is on PATH.
+4. The host socket exists (`$HC_SOCKET`, else `$XDG_RUNTIME_DIR/herdr-core/<session>.sock`, where the session is `$HC_SESSION` or `default`). A socket path set only in herdr-core's `config.toml` is not read; export `HC_SOCKET` in that case.
+
+When commands are listed and the host socket is not reachable, the sandbox starts without the proxy and a warning says so.
+
+### Permitted requests
+
+Every method not listed here is denied.
+
+| Method | Permitted when |
+| -------- | ---------------- |
+| `terminal.run` | The first word of the command is a `commands` entry, byte for byte. See below for the options. |
+| `terminal.get` | The terminal is the sandbox's own, or one this session launched. |
+| `terminal.wait` | The terminal is one this session launched. Waiting on output or on children is denied, because both reach beyond that terminal. |
+| `terminal.kill`, `terminal.rm` | The terminal is one this session launched. |
+
+**The program is matched as a path, not as a name.** `review`, `/usr/bin/env /path/to/review` and `/path/to/../to/review` do not match an entry `/path/to/review`. herdr-core executes the command directly, with no shell, so an argument cannot become a second command.
+
+**The caller is pinned.** Every request must name the host's `HC_TERMINAL_ID` as its caller. A new terminal is always a child of that terminal and ends with it: `no_parent`, `outlive_parent`, `keep` and a different `parent` are denied.
+
+**Everything else about the launch is fixed.** A shell line (`hc run "a && b"`), an environment override, another machine (`--on`), `wait`, `display`, `size` and labels are denied. The working directory must be inside the project directory. At most 64 arguments of 4096 bytes each are accepted, and an argument that carries a control character is denied. Because the hc CLI sends its whole option set on every call, an option added by a newer herdr-core is denied, naming itself, until devsandbox knows it; the list is pinned to herdr-core 0.1.23.
+
+**"Launched by this session" is decided by herdr-core's own record**, read each time a request names a terminal: the terminal must be a child of the sandbox's terminal and must be running a `commands` entry. A terminal name or an address taken from the request proves nothing on its own, and the request is forwarded with the address herdr-core reported.
+
+**Requests are rebuilt, not forwarded.** The proxy sends herdr-core a request built from the fields it checked, so a field the proxy does not know cannot reach herdr-core.
+
+### Writing a wrapper
+
+The proxy decides *which program* runs. What the program does with its arguments is the wrapper's job, and the arguments come from the sandbox. A wrapper that passes them to `sh -c` or `eval`, or forwards them unchecked to a program with a "run this" flag, gives back everything the list removed.
+
+- Use an absolute path for every program the wrapper runs, or set `PATH` at the top. The terminal inherits herdr-core's `PATH`, which can hold a directory inside a project.
+- The wrapper starts in a working directory inside the project, which the sandbox writes. Do not source or execute anything relative to it.
+- The sandbox cannot set the environment. Take every input from the arguments and validate each one: accept a fixed set of flags, and check a path against the directory it has to be in.
+- Any path the wrapper reads or writes on the sandbox's word is a host path. Exchange files through the [shared temp directory](#shared-temp-directory), which both sides see at the same path, and treat its contents as untrusted.
+
+From the sandbox, the launcher then runs:
+
+```bash
+t=$(hc run --bg --no-notify --json --cwd "$PWD" -- /home/you/.local/libexec/devsandbox-review "$@" | jq -r .address)
+hc wait "$t"     # returns when the program ends, or after the wait's own timeout
+hc rm "$t"
+```
+
+A launcher with no herdr-core branch fails with "no overlay terminal available" in such a terminal, in the sandbox and outside it; devsandbox cannot change that.
+
+### What Gets Mounted
+
+| Resource | Mode | Purpose |
+| ---------- | ------ | --------- |
+| Proxy socket (`$HOME/.run/<pid>/hc.sock`) | read-write (proxy is local to the sandbox home) | herdr-core access via the filtering proxy |
+| `hc` binary | read-only | Skipped when the binary already sits under a mounted directory. |
+
+The host's herdr-core socket is **not** bind-mounted into the sandbox. On macOS Docker the proxy socket reaches the sandbox through the same [socket relay](#how-the-proxy-socket-reaches-the-sandbox) as herdr and kitty.
+
+### Environment Variables
+
+- `HC_SOCKET` - set to `$HOME/.run/<pid>/hc.sock` inside the sandbox, and only while the proxy is running. The host value is never exposed.
+- `HC_TERMINAL_ID` - passed through from the host while the proxy is running.
+
+### Limitations
+
+- A launched terminal carries no `herdr.space` label, so the Herdr window does not open a tab for it on its own. It is listed under the terminal that started it.
+- Without the proxy, `hc` in the sandbox finds no socket and starts a private herdr-core there, which shows nothing in the Herdr window.
+- `hello`, and with it the framed connection `terminal.attach` needs, is denied. So is every streaming method.
+- Verified against herdr-core 0.1.23 (protocol generation 1). A newer release that changes a request the filter validates is denied, not passed through.
+
+Run `devsandbox tools check hc` to see the listed commands and whether each one is usable.
+
 ## Zellij Terminal Multiplexer
 
 When running inside a [zellij](https://zellij.dev/) session, devsandbox can forward the session socket and `ZELLIJ*` env vars into the sandbox so `zellij run`, `zellij action`, etc. attach to the host multiplexer.

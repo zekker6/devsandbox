@@ -165,7 +165,7 @@ func (f *Filter) decideTabCreate(d Decision, req request) Decision {
 			d.Reason = "tab.create: no project directory configured to bound cwd"
 			return d
 		}
-		if !pathWithin(p.Cwd, f.cfg.ProjectDir) {
+		if !PathWithin(p.Cwd, f.cfg.ProjectDir) {
 			d.Reason = fmt.Sprintf("tab.create: cwd %q is outside the project directory", p.Cwd)
 			return d
 		}
@@ -573,8 +573,8 @@ func (f *Filter) sessionPathOnHost(p string) (string, bool) {
 // guest-spelled one is translated to the host spelling for the bound check
 // only (sessionPathOnHost).
 //
-// Confinement is deliberately LEXICAL, and pathWithin is deliberately NOT used
-// here: pathWithin resolves symlinks against the host filesystem, while this
+// Confinement is deliberately LEXICAL, and PathWithin is deliberately NOT used
+// here: PathWithin resolves symlinks against the host filesystem, while this
 // path names a directory inside the sandbox's overlay that the host cannot see.
 // Resolving a sandbox path host-side proves nothing about what the sandbox
 // would reach, so every ".." component is rejected outright instead of
@@ -676,12 +676,12 @@ func strictUnmarshal(raw json.RawMessage, dst any) error {
 	return nil
 }
 
-// pathWithin reports whether path resolves to base or somewhere beneath it.
+// PathWithin reports whether path resolves to base or somewhere beneath it.
 //
 // Both sides are symlink-resolved before comparison. The sandbox can create
 // symlinks inside the project directory, so comparing the literal strings
 // would let `<project>/link -> /` pass a prefix test.
-func pathWithin(path, base string) bool {
+func PathWithin(path, base string) bool {
 	realPath, err := resolveExisting(path)
 	if err != nil {
 		return false
