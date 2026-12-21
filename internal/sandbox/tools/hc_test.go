@@ -4,7 +4,6 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"strings"
 	"testing"
 )
@@ -191,11 +190,13 @@ func TestHc_AllowedCommandsRefusesWhatTheSandboxCanWrite(t *testing.T) {
 
 	h := &Hc{}
 	h.Configure(GlobalConfig{HomeDir: f.homeDir, ProjectDir: f.projectDir}, map[string]any{"commands": toAny([]string{
-		f.command, inProject, inSandboxHome, linked, notExecutable,
+		f.command + " review <file>", inProject + " <file>", inSandboxHome, linked, notExecutable,
+		f.command + " --file=<path>",
 		"review-overlay", filepath.Dir(f.command) + "/../bin/review-overlay", filepath.Join(filepath.Dir(f.command), "absent"),
 	})})
-	if got := h.allowedCommands(f.homeDir, f.sandboxHome); !slices.Equal(got, []string{f.command}) {
-		t.Errorf("allowedCommands = %q, want only %q", got, f.command)
+	got := h.allowedCommands(f.homeDir, f.sandboxHome)
+	if len(got) != 1 || !got[0].Match([]string{f.command, "review", "plan.md"}) {
+		t.Errorf("allowedCommands = %+v, want only the review entry of %q", got, f.command)
 	}
 }
 

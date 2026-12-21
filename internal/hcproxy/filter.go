@@ -5,12 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"regexp"
-	"slices"
-	"unicode/utf8"
 
 	"devsandbox/internal/herdrproxy"
 	"devsandbox/internal/socketproxy"
-	"devsandbox/internal/termsafe"
 )
 
 // herdr-core method names, as verified against 0.1.23.
@@ -24,12 +21,6 @@ const (
 
 // maxWaitSeconds bounds how long one request may hold an upstream connection.
 const maxWaitSeconds = 3600
-
-// Bounds on the arguments a launch may carry.
-const (
-	maxArgs     = 64
-	maxArgBytes = 4096
-)
 
 // nameRe is herdr-core's own rule for a terminal name. It also bounds what a
 // request may pass as a terminal reference: an address such as `t7` fits it,
@@ -61,11 +52,11 @@ type FilterConfig struct {
 	// an empty value denies everything.
 	TerminalID string
 
-	// Commands lists the programs a launch may run, as absolute host paths the
-	// caller has vetted. A launch must name one of them byte for byte as its
-	// argv[0]. Empty denies every launch and every request that names a
-	// launched terminal.
-	Commands []string
+	// Commands lists the launches the user permitted. The caller has vetted
+	// each Program as a host path the sandbox cannot write. A launch must
+	// match one entry word for word. Empty denies every launch and every
+	// request that names a launched terminal.
+	Commands []Command
 
 	// ProjectDir bounds where a new terminal may start.
 	ProjectDir string
@@ -219,20 +210,8 @@ func (f *Filter) decideRun(raw json.RawMessage) (any, string) {
 	// name is resolved against herdr-core's PATH, which can hold a directory
 	// the sandbox writes, and herdr-core reads a bare first word as a template
 	// name before that.
-	if len(p.Argv) == 0 || !slices.Contains(f.cfg.Commands, p.Argv[0]) {
-		return nil, "terminal.run: argv[0] is not a command listed in [tools.hc] commands"
-	}
-	// herdr-core executes the argv as given, with no shell, so an argument
-	// cannot become a command; the listed program has to treat its arguments as
-	// untrusted all the same. What is refused here is what would act on the
-	// terminal the user looks at.
-	if len(p.Argv)-1 > maxArgs {
-		return nil, "terminal.run: too many arguments"
-	}
-	for _, arg := range p.Argv[1:] {
-		if len(arg) > maxArgBytes || !utf8.ValidString(arg) || termsafe.HasControlRune(arg) {
-			return nil, "terminal.run: an argument is too long or carries control characters"
-		}
+	if !matchAny(f.cfg.Commands, p.Argv) {
+		return nil, "terminal.run: argv does not match a command listed in [tools.hc] commands"
 	}
 
 	return runForward{
@@ -374,7 +353,7 @@ func (f *Filter) launched(ctx context.Context, ref string) (string, string) {
 		return "", "cannot read the terminal's record: " + err.Error()
 	}
 	owned := t.Parent != nil && *t.Parent == f.cfg.TerminalID &&
-		len(t.Argv) > 0 && slices.Contains(f.cfg.Commands, t.Argv[0])
+		matchAny(f.cfg.Commands, t.Argv)
 	if !owned || !nameRe.MatchString(t.Address) {
 		return "", "terminal was not launched by this session"
 	}

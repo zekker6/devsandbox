@@ -7,7 +7,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
-	"strings"
 
 	"devsandbox/internal/cmdpattern"
 	"devsandbox/internal/hcproxy"
@@ -95,7 +94,7 @@ func hcHostSocket() string {
 	return filepath.Join(runtimeDir, "herdr-core", session+".sock")
 }
 
-// commandReason says why a configured command cannot be allowed, or returns ""
+// commandReason says why a configured program cannot be allowed, or returns ""
 // when it can.
 //
 // An entry is the user's word that the sandbox may start this program on the
@@ -122,18 +121,28 @@ func commandReason(command string, writable []string) string {
 	return ""
 }
 
-// allowedCommands returns the configured commands that pass commandReason, and
+// parseCommand reads one [tools.hc] commands entry and vets its program.
+func parseCommand(entry string, writable []string) (hcproxy.Command, string) {
+	cmd, err := hcproxy.ParseCommand(entry)
+	if err != nil {
+		return hcproxy.Command{}, err.Error()
+	}
+	return cmd, commandReason(cmd.Program, writable)
+}
+
+// allowedCommands returns the configured commands that pass parseCommand, and
 // warns about each one that does not: a listed command that is not applied is
 // a setting the user has to act on.
-func (h *Hc) allowedCommands(homeDir, sandboxHome string) []string {
+func (h *Hc) allowedCommands(homeDir, sandboxHome string) []hcproxy.Command {
 	writable := cmdpattern.ResolveRoots(sandboxVisiblePaths(homeDir, sandboxHome, h.projectDir))
-	var allowed []string
-	for _, command := range h.commands {
-		if reason := commandReason(command, writable); reason != "" {
-			notice.Warn("hc: ignoring [tools.hc] commands entry %q: %s", command, reason)
+	var allowed []hcproxy.Command
+	for _, entry := range h.commands {
+		cmd, reason := parseCommand(entry, writable)
+		if reason != "" {
+			notice.Warn("hc: ignoring [tools.hc] commands entry %q: %s", entry, reason)
 			continue
 		}
-		allowed = append(allowed, command)
+		allowed = append(allowed, cmd)
 	}
 	return allowed
 }
@@ -228,7 +237,7 @@ func (h *Hc) Start(ctx context.Context, homeDir, sandboxHome string) error {
 	}
 
 	h.proxy = proxy
-	notice.Info("hc proxy active. Commands: %s", strings.Join(commands, ", "))
+	notice.Info("hc proxy active with %d permitted command(s)", len(commands))
 	return nil
 }
 
@@ -263,7 +272,7 @@ func (h *Hc) Check(_ string) CheckResult {
 	// The sandbox home is not known here, so only the shape and the file are
 	// checked; a launch also refuses an entry the sandbox can write.
 	for _, command := range h.commands {
-		if reason := commandReason(command, nil); reason != "" {
+		if _, reason := parseCommand(command, nil); reason != "" {
 			result.AddIssue(fmt.Sprintf("command %q is ignored: %s", command, reason))
 			continue
 		}

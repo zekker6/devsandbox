@@ -30,7 +30,7 @@ func newFilterFixture(t *testing.T) *filterFixture {
 	f := &filterFixture{projectDir: projectDir, terminals: map[string]Terminal{}}
 	f.filter = NewFilter(FilterConfig{
 		TerminalID: testTerminal,
-		Commands:   []string{testCommand},
+		Commands:   []Command{mustParse(t, testCommand+" --only <file> <output>")},
 		ProjectDir: projectDir,
 		Lookup: func(_ context.Context, ref string) (Terminal, error) {
 			term, ok := f.terminals[ref]
@@ -43,12 +43,21 @@ func newFilterFixture(t *testing.T) *filterFixture {
 	return f
 }
 
+func mustParse(t *testing.T, entry string) Command {
+	t.Helper()
+	cmd, err := ParseCommand(entry)
+	if err != nil {
+		t.Fatalf("ParseCommand(%q): %v", entry, err)
+	}
+	return cmd
+}
+
 // runLine builds a terminal.run request as hc PayloadVersion sends it, with
 // overrides applied to the params. A nil override value removes the key.
 func (f *filterFixture) runLine(t *testing.T, overrides map[string]any) string {
 	t.Helper()
 	params := map[string]any{
-		"argv": []string{testCommand, "--only=/p/plan.md", "--output=/t/out"}, "caller": testTerminal, "cwd": f.projectDir,
+		"argv": []string{testCommand, "--only", "/p/plan.md", "/t/out"}, "caller": testTerminal, "cwd": f.projectDir,
 		"die_with_parent": true, "env": map[string]string{}, "keep": false, "labels": map[string]string{},
 		"name": "plan-review", "no_notify": true, "no_parent": false, "outlive_parent": false,
 		"parent": nil, "rm": true, "timeout": nil, "wait": false,
@@ -104,7 +113,7 @@ func TestDecideRunForwardsListedCommandAndPinsOptions(t *testing.T) {
 		t.Fatalf("captured hc request denied: %s", d.Reason)
 	}
 	p := forwardedParams[runForward](t, d)
-	if want := []string{testCommand, "--only=/p/plan.md", "--output=/t/out"}; !slices.Equal(p.Argv, want) {
+	if want := []string{testCommand, "--only", "/p/plan.md", "/t/out"}; !slices.Equal(p.Argv, want) {
 		t.Errorf("argv = %q, want %q", p.Argv, want)
 	}
 	if p.Caller != testTerminal || p.Cwd != f.projectDir || p.Keep || p.NoParent || p.OutliveParent || p.Wait || len(p.Env) != 0 || len(p.Labels) != 0 {
@@ -125,9 +134,12 @@ func TestDecideRunRejections(t *testing.T) {
 		{"listed program by another spelling", map[string]any{"argv": []string{"/usr/local/bin/../bin/review-overlay"}}},
 		{"listed program as an argument", map[string]any{"argv": []string{"/usr/bin/env", testCommand}}},
 		{"empty argv", map[string]any{"argv": []string{}}},
-		{"control character in argument", map[string]any{"argv": []string{testCommand, "a\x1b[2Jb"}}},
-		{"oversized argument", map[string]any{"argv": []string{testCommand, strings.Repeat("a", maxArgBytes+1)}}},
-		{"too many arguments", map[string]any{"argv": append([]string{testCommand}, make([]string, maxArgs+1)...)}},
+		{"no arguments", map[string]any{"argv": []string{testCommand}}},
+		{"missing argument", map[string]any{"argv": []string{testCommand, "--only", "a"}}},
+		{"extra argument", map[string]any{"argv": []string{testCommand, "--only", "a", "b", "c"}}},
+		{"fixed word replaced", map[string]any{"argv": []string{testCommand, "--exec", "a", "b"}}},
+		{"control character in placeholder", map[string]any{"argv": []string{testCommand, "--only", "a\x1b[2Jb", "b"}}},
+		{"oversized placeholder", map[string]any{"argv": []string{testCommand, "--only", strings.Repeat("a", maxArgBytes+1), "b"}}},
 		{"shell line", map[string]any{"line": "id"}},
 		{"no caller", map[string]any{"caller": nil}},
 		{"foreign caller", map[string]any{"caller": other}},
@@ -187,11 +199,13 @@ func TestDecideTerminalMethodsFollowLaunchedTerminalOnly(t *testing.T) {
 	f.terminals["t5"] = Terminal{Address: "t5", Argv: []string{"/bin/sh", testCommand}, Parent: &parent}
 	// The listed command, started by a terminal other than the sandbox's.
 	other := "t3"
-	f.terminals["t6"] = Terminal{Address: "t6", Argv: []string{testCommand}, Parent: &other}
+	f.terminals["t6"] = Terminal{Address: "t6", Argv: []string{testCommand, "--only", "a", "b"}, Parent: &other}
+	// The listed program in a shape no entry permits.
+	f.terminals["t4"] = Terminal{Address: "t4", Argv: []string{testCommand, "--exec", "a", "b"}, Parent: &parent}
 	f.terminals["review"] = f.terminals["t8"]
 
 	for _, method := range []string{methodGet, methodWait, methodKill, methodRm} {
-		for ref, want := range map[string]bool{"t8": true, "review": true, "t3": false, "t5": false, "t6": false, "t99": false, "vps/t8": false} {
+		for ref, want := range map[string]bool{"t8": true, "review": true, "t3": false, "t5": false, "t6": false, "t4": false, "t99": false, "vps/t8": false} {
 			params := map[string]any{"caller": testTerminal, "terminal": ref}
 			d := f.filter.Decide(context.Background(), []byte(requestLine(t, method, params)))
 			if d.Allow != want {

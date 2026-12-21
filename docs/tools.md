@@ -1200,7 +1200,7 @@ Run `devsandbox tools check herdr` to confirm the tool is detected and see the a
 
 ## herdr-core (hc) Terminal Runtime
 
-When devsandbox starts in a [herdr-core](https://herdr.dev) terminal - the terminals the Herdr desktop app shows, driven by the `hc` CLI - it can run a **filtering proxy** for the herdr-core socket. The host socket is **not** bind-mounted into the sandbox; only the proxy socket is. Sandboxed code can do one thing through it: start a program **you listed** in a new terminal and follow that terminal until it ends.
+When devsandbox starts in a [herdr-core](https://herdr.dev) terminal - the terminals the Herdr desktop app shows, driven by the `hc` CLI - it can run a **filtering proxy** for the herdr-core socket. The host socket is **not** bind-mounted into the sandbox; only the proxy socket is. Sandboxed code can do one thing through it: start a command **you listed** in a new terminal and follow that terminal until it ends.
 
 Nothing is listed by default, so the proxy is off until you configure it.
 
@@ -1215,17 +1215,28 @@ herdr-core runs any program on the host (`terminal.run`, `machine.exec`), reads 
 ```toml
 # ~/.config/devsandbox/config.toml
 [tools.hc]
-commands = ["/home/you/.local/libexec/devsandbox-review"]
+commands = [
+  "/home/you/.local/libexec/devsandbox-review plan <file> <output>",
+  "/home/you/.local/libexec/devsandbox-review diff <ref>",
+]
 ```
 
-Each entry is the absolute path of one program on the host. A launch from the sandbox must name one of them exactly as written; the sandbox chooses the arguments and nothing else.
+Each entry is one command: words separated by whitespace. The first word is the absolute path of a program on the host. Each later word is one of:
+
+- a **fixed word**, which the launch must repeat exactly;
+- a **placeholder** written `<name>`, which stands for exactly one argument that the sandbox chooses. The name is for you; it has no effect.
+
+A launch must match an entry word for word: the same program, the same number of arguments, the same fixed words in the same places. An entry with no arguments permits a launch with no arguments, and nothing more. To permit two shapes of the same program, list both.
+
+A placeholder value can be any text up to 4096 bytes without control characters, including an empty string, text with spaces, and text that starts with `-`. There is no quoting in an entry, so a word cannot contain a space, and a placeholder is always a whole word: `--file=<path>` is refused, write `--file <path>`.
 
 **`commands` is a host-level setting.** It is read from the global config and its includes. A `commands` key in a project `.devsandbox.toml` is ignored with a warning, because the sandbox can write that file.
 
 An entry is ignored, with a warning that names it, when:
 
-- it is not a clean absolute path, or does not name an executable file;
-- the file is in a directory the sandbox can write at the same path: the project directory or the [shared temp directory](#shared-temp-directory). An entry that is a symlink to such a file is refused too.
+- it cannot be read as a command (see above);
+- its program is not a clean absolute path, or does not name an executable file;
+- the program is in a directory the sandbox can write at the same path: the project directory or the [shared temp directory](#shared-temp-directory). An entry that is a symlink to such a file is refused too.
 
 A file inside your home directory is safe in this sense: the sandbox sees an overlay of the home, and what it writes there does not reach the host.
 
@@ -1246,7 +1257,7 @@ Every method not listed here is denied.
 
 | Method | Permitted when |
 | -------- | ---------------- |
-| `terminal.run` | The first word of the command is a `commands` entry, byte for byte. See below for the options. |
+| `terminal.run` | The command matches a `commands` entry word for word. See below for the options. |
 | `terminal.get` | The terminal is the sandbox's own, or one this session launched. |
 | `terminal.wait` | The terminal is one this session launched. Waiting on output or on children is denied, because both reach beyond that terminal. |
 | `terminal.kill`, `terminal.rm` | The terminal is one this session launched. |
@@ -1255,25 +1266,25 @@ Every method not listed here is denied.
 
 **The caller is pinned.** Every request must name the host's `HC_TERMINAL_ID` as its caller. A new terminal is always a child of that terminal and ends with it: `no_parent`, `outlive_parent`, `keep` and a different `parent` are denied.
 
-**Everything else about the launch is fixed.** A shell line (`hc run "a && b"`), an environment override, another machine (`--on`), `wait`, `display`, `size` and labels are denied. The working directory must be inside the project directory. At most 64 arguments of 4096 bytes each are accepted, and an argument that carries a control character is denied. Because the hc CLI sends its whole option set on every call, an option added by a newer herdr-core is denied, naming itself, until devsandbox knows it; the list is pinned to herdr-core 0.1.23.
+**Everything else about the launch is fixed.** A shell line (`hc run "a && b"`), an environment override, another machine (`--on`), `wait`, `display`, `size` and labels are denied. The working directory must be inside the project directory. Because the hc CLI sends its whole option set on every call, an option added by a newer herdr-core is denied, naming itself, until devsandbox knows it; the list is pinned to herdr-core 0.1.23.
 
-**"Launched by this session" is decided by herdr-core's own record**, read each time a request names a terminal: the terminal must be a child of the sandbox's terminal and must be running a `commands` entry. A terminal name or an address taken from the request proves nothing on its own, and the request is forwarded with the address herdr-core reported.
+**"Launched by this session" is decided by herdr-core's own record**, read each time a request names a terminal: the terminal must be a child of the sandbox's terminal and must be running a command that matches a `commands` entry. A terminal name or an address taken from the request proves nothing on its own, and the request is forwarded with the address herdr-core reported.
 
 **Requests are rebuilt, not forwarded.** The proxy sends herdr-core a request built from the fields it checked, so a field the proxy does not know cannot reach herdr-core.
 
 ### Writing a wrapper
 
-The proxy decides *which program* runs. What the program does with its arguments is the wrapper's job, and the arguments come from the sandbox. A wrapper that passes them to `sh -c` or `eval`, or forwards them unchecked to a program with a "run this" flag, gives back everything the list removed.
+The proxy decides *which program* runs and *how many arguments* it gets. What the program does with each placeholder value is the wrapper's job, and those values come from the sandbox. A wrapper that passes them to `sh -c` or `eval`, or forwards them unchecked to a program with a "run this" flag, gives back everything the list removed.
 
 - Use an absolute path for every program the wrapper runs, or set `PATH` at the top. The terminal inherits herdr-core's `PATH`, which can hold a directory inside a project.
 - The wrapper starts in a working directory inside the project, which the sandbox writes. Do not source or execute anything relative to it.
-- The sandbox cannot set the environment. Take every input from the arguments and validate each one: accept a fixed set of flags, and check a path against the directory it has to be in.
+- The sandbox cannot set the environment. Take every input from the arguments and validate each one: check a path against the directory it has to be in, and put `--` before a value you pass to another program, because a value can start with `-`.
 - Any path the wrapper reads or writes on the sandbox's word is a host path. Exchange files through the [shared temp directory](#shared-temp-directory), which both sides see at the same path, and treat its contents as untrusted.
 
 From the sandbox, the launcher then runs:
 
 ```bash
-t=$(hc run --bg --no-notify --json --cwd "$PWD" -- /home/you/.local/libexec/devsandbox-review "$@" | jq -r .address)
+t=$(hc run --bg --no-notify --json --cwd "$PWD" -- /home/you/.local/libexec/devsandbox-review plan "$FILE" "$OUTPUT" | jq -r .address)
 hc wait "$t"     # returns when the program ends, or after the wait's own timeout
 hc rm "$t"
 ```
