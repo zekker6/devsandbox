@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.24.0...HEAD)
+## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.25.0...HEAD)
+
+## [v0.25.0](https://github.com/zekker6/devsandbox/releases/tag/v0.25.0) - 2026-12-21
 
 ### Breaking Changes
 
@@ -17,6 +19,7 @@ All notable changes to this project will be documented in this file.
 
 ### Changed
 
+- Updated embedded `pasta` to passt `2026_12_04.a39d958`, from `2026_10_02.cba3570`. See [Sandbox Settings](docs/configuration.md#sandbox-settings).
 - Startup prints fewer lines. In proxy mode, the proxy address and a busy requested port now share one line, and the CA certificate path is no longer printed. See [CA Certificate](docs/proxy.md#ca-certificate) for where to find it. The Docker socket proxy warning is now one line.
 - Launches start faster, most of all in proxy mode and with resource limits. devsandbox now remembers that the host passed the firewall and systemd checks and skips them on later launches, until the next reboot, a change to the checked host binaries, or a devsandbox upgrade that changes the checked firewall rules. `devsandbox doctor` still runs every check live, and `devsandbox sandboxes prune` removes results from earlier boots. See [Pruning Sandboxes](docs/sandboxing.md#pruning-sandboxes).
 - OTLP receivers over HTTP now get binary protobuf instead of JSON, which is smaller and is the encoding every OTLP receiver must accept. See [OpenTelemetry (OTLP)](docs/configuration.md#opentelemetry-otlp).
