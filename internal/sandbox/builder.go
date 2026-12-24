@@ -3,6 +3,7 @@ package sandbox
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -1334,6 +1335,9 @@ func (b *Builder) AddEnvironment() *Builder {
 	// Explicit env vars from config.sandbox.environment; override everything above.
 	for name, value := range b.cfg.EnvVars {
 		b.SetEnv(name, value)
+	}
+	for _, name := range slices.Sorted(maps.Keys(b.cfg.SecretEnvVars)) {
+		b.SetSecretEnv(name, b.cfg.SecretEnvVars[name])
 	}
 
 	// Add proxy environment if enabled

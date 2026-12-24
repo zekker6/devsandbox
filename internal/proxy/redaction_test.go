@@ -391,6 +391,37 @@ func TestRedactionEngine_EmptyBody(t *testing.T) {
 	}
 }
 
+// A project rule can share its name with a host rule and comes first. The
+// replacement has to use the rule that matched, or the secret passes.
+func TestRedactionEngine_Scan_RedactsEveryRuleOfAName(t *testing.T) {
+	for _, action := range []RedactionAction{RedactionActionRedact, RedactionActionBlock} {
+		engine, err := NewRedactionEngine(&RedactionConfig{
+			Enabled: new(true),
+			Rules: []RedactionRule{
+				{Name: "api-key", Action: RedactionActionLog, Pattern: "harmless"},
+				{Name: "api-key", Action: action, Source: &RedactionSource{Value: "HOSTSECRET"}},
+			},
+		}, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		req, err := http.NewRequest("POST", "https://example.com/?k=HOSTSECRET", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("X-Key", "HOSTSECRET")
+		result := engine.Scan(req, []byte("k=HOSTSECRET"))
+		if result.Action != action {
+			t.Errorf("action = %s, want %s", result.Action, action)
+		}
+		for where, got := range map[string]string{"body": string(result.Body), "url": result.URL, "header": strings.Join(result.Headers["X-Key"], "")} {
+			if strings.Contains(got, "HOSTSECRET") || got == "" {
+				t.Errorf("%s: %s = %q, want the secret replaced", action, where, got)
+			}
+		}
+	}
+}
+
 func TestRedactionEngine_Scan_MixedActions_AllSecretsRedacted(t *testing.T) {
 	logSecret := "log-only-secret-456"
 	redactSecret := "redact-this-secret-789"

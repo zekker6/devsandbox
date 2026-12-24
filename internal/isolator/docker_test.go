@@ -2121,6 +2121,91 @@ func TestBuildExecArgs_CarriesCurrentProxyEnv(t *testing.T) {
 	}
 }
 
+// TestSecretEnvVars_StayOffTheEngineCommandLine covers every path that starts a
+// workload: a value from a host command is named bare and reaches the CLI
+// through its environment, with or without the proxy.
+func TestSecretEnvVars_StayOffTheEngineCommandLine(t *testing.T) {
+	iso := NewDockerIsolator(DockerConfig{})
+	cfg := &Config{
+		Shell:         "/bin/bash",
+		ProjectDir:    t.TempDir(),
+		HomeDir:       t.TempDir(),
+		SandboxHome:   t.TempDir(),
+		SandboxRoot:   t.TempDir(),
+		SecretEnvVars: map[string]string{"DB_PASSWORD": "s3cret"},
+	}
+	run, err := iso.buildRunArgs(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The engine would store the value in a kept container's config, where it
+	// outlives the session. Each exec sends it instead.
+	create, err := NewDockerIsolator(DockerConfig{KeepContainer: true}).buildCreateArgs(cfg, "container")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if slices.Contains(create, "DB_PASSWORD") {
+		t.Errorf("create argv stores the variable in the container: %v", create)
+	}
+	for name, args := range map[string][]string{
+		"run":  run,
+		"exec": iso.buildExecArgs(cfg, "container"),
+		"mise": iso.miseExecArgs(cfg, "container", "mise", "install"),
+	} {
+		if strings.Contains(strings.Join(args, " "), "s3cret") {
+			t.Errorf("%s argv carries the value: %v", name, args)
+		}
+		if i := slices.Index(args, "DB_PASSWORD"); i < 1 || args[i-1] != "-e" {
+			t.Errorf("%s argv does not name the variable: %v", name, args)
+		}
+	}
+	env := iso.commandEnv(cfg)
+	if !slices.Contains(env, "DB_PASSWORD=s3cret") {
+		t.Error("commandEnv does not carry the value")
+	}
+	if slices.Contains(env, "NO_PROXY=*") {
+		t.Error("commandEnv turns off the host proxy for the CLI in a launch without the sandbox proxy")
+	}
+
+	// A kept container survives a rotated value but not a removed variable.
+	hash := iso.configHash(cfg)
+	cfg.SecretEnvVars = map[string]string{"DB_PASSWORD": "rotated"}
+	if iso.configHash(cfg) != hash {
+		t.Error("a rotated value recreates the container")
+	}
+	cfg.SecretEnvVars = nil
+	if iso.configHash(cfg) == hash {
+		t.Error("a removed variable keeps the container that holds it")
+	}
+}
+
+// The engine takes the last value of a name, so a user's MISE_OFFLINE must not
+// come after the one the installation needs.
+func TestMiseExecArgs_InstallSettingsWinOverSecretEnv(t *testing.T) {
+	cfg := &Config{ProjectDir: "/p", SecretEnvVars: map[string]string{"MISE_OFFLINE": "1", "MISE_GLOBAL_CONFIG_FILE": "/x"}}
+	args := NewDockerIsolator(DockerConfig{}).miseExecArgs(cfg, "container", "mise", "install")
+	for name, want := range map[string]string{"MISE_OFFLINE": "MISE_OFFLINE=0", "MISE_GLOBAL_CONFIG_FILE": "MISE_GLOBAL_CONFIG_FILE=/dev/null"} {
+		user, own := slices.Index(args, name), slices.Index(args, want)
+		if user < 0 || own < user {
+			t.Errorf("%s: want %q after the user's entry, got %v", name, want, args)
+		}
+	}
+}
+
+func TestCheckSecretEnvNames(t *testing.T) {
+	for _, name := range []string{"DOCKER_HOST", "PATH", "https_proxy", "CONTAINERS_CONF", "LD_PRELOAD"} {
+		if err := CheckSecretEnvNames(BackendDocker, map[string]string{name: "x"}); err == nil || !strings.Contains(err.Error(), name) {
+			t.Errorf("%s: err = %v, want it refused by name", name, err)
+		}
+	}
+	if err := CheckSecretEnvNames(BackendDocker, map[string]string{"DB_PASSWORD": "x", "GH_TOKEN": "x"}); err != nil {
+		t.Errorf("ordinary names refused: %v", err)
+	}
+	if err := CheckSecretEnvNames(BackendBwrap, map[string]string{"DOCKER_HOST": "x"}); err != nil {
+		t.Errorf("bwrap refused a name no CLI reads: %v", err)
+	}
+}
+
 // TestBuildExecArgs_NoProxyEnvWhenProxyOff pins that a non-proxy session exec
 // carries no proxy variables at all. Tool variables still ride on `-e`, so
 // the check is on the proxy names, not on the flag.

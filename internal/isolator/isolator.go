@@ -139,6 +139,9 @@ type Config struct {
 	// EnvVars are explicit name→value env vars, applied last so they override
 	// Environment and EnvPassthrough on conflict.
 	EnvVars map[string]string
+	// SecretEnvVars are applied like EnvVars, but their values stay off the
+	// engine command line. The names are disjoint from EnvVars.
+	SecretEnvVars map[string]string
 	// Environment variables to set.
 	Environment map[string]string
 	// Bindings are filesystem mounts (translated per-backend).

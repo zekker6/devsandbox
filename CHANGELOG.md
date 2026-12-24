@@ -4,8 +4,18 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.25.0...HEAD)
 
+### Breaking Changes
+
+- A project `.devsandbox.toml` can no longer change a proxy credential that your global config or an include defines, except to disable it. Sandboxed code can write that file and could send your credential to another server. Other changes are ignored with a warning. To change a credential for some projects, move the setting to an `[[include]]` in your global config. See [Proxy Credentials](docs/configuration.md#proxy-credentials).
+
+### Added
+
+- Secrets can now come from a host command, so you can keep them in fnox, 1Password, `pass` or your own script instead of an environment variable or a file. Set `command` in your global config for proxy credentials, redaction rules, OTLP log headers and `[sandbox.environment]`. It runs once at launch, and a failed command stops the launch. See [Values from a Command](docs/configuration.md#values-from-a-command).
+
 ### Fixed
 
+- When two redaction rules had the same name, only the first one was applied, so a secret that the second rule matched was sent or logged unredacted. Every rule that matches is now applied.
+- A launch on bwrap that was killed at the wrong moment could leave a private file with secrets, such as the proxy credential, in `~/.local/state/devsandbox/bwrap-args/`. The next launch that needs such a file and `devsandbox sandboxes prune` now remove leftovers.
 - A project `.devsandbox.toml` could set the `[tools.hc] commands` list by spelling the key in a different case, such as `Commands`. Sandboxed code can write that file, so after you approved it, the sandbox could start those commands on the host. devsandbox now ignores the key in any case and warns you. See [herdr-core (hc) Terminal Runtime](docs/tools.md#herdr-core-hc-terminal-runtime).
 
 ## [v0.25.0](https://github.com/zekker6/devsandbox/releases/tag/v0.25.0) - 2026-12-21

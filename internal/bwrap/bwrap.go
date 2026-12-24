@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -165,8 +166,21 @@ func bwrapCmdline(bwrapArgs, shellCmd []string) []string {
 
 // runInvocation returns the program and the arguments after argv[0], which
 // exec.Command derives from the program path itself.
-func runInvocation(limits cgroups.Limits, bwrapPath string, bwrapArgs, shellCmd []string) (string, []string, error) {
-	return wrapLimits(limits, bwrapPath, bwrapCmdline(bwrapArgs, shellCmd))
+//
+// secretArgsFile is the private argument file written by writeSecretArgs, or
+// empty. With one, a shell opens it for bwrap the way the pasta wrapper does and
+// then execs bwrap, so the PID stays the launched process' own.
+func runInvocation(limits cgroups.Limits, bwrapPath string, bwrapArgs []string, secretArgsFile string, shellCmd []string) (string, []string, error) {
+	if secretArgsFile == "" {
+		return wrapLimits(limits, bwrapPath, bwrapCmdline(bwrapArgs, shellCmd))
+	}
+	rmPath, err := resolveSecretArgsRM(exec.LookPath)
+	if err != nil {
+		return "", nil, err
+	}
+	args := []string{"-c", secretArgsPrologue + `exec "$@"`, "_", secretArgsFile, rmPath, bwrapPath}
+	args = append(args, bwrapCmdline(slices.Concat(bwrapArgs, []string{"--args", secretArgsFD}), shellCmd)...)
+	return wrapLimits(limits, "/bin/sh", args)
 }
 
 // ExecRun runs bwrap with exec.Command, keeping this process alive as its parent.
@@ -179,13 +193,25 @@ func runInvocation(limits cgroups.Limits, bwrapPath string, bwrapArgs, shellCmd 
 // onStart is called with the launched process' PID once it is running and before
 // it is waited on. It may be nil. The PID is the systemd scope wrapper's when
 // limits are configured, which is the process whose cgroup the sandbox runs in.
-func ExecRun(limits cgroups.Limits, bwrapArgs []string, shellCmd []string, onStart func(pid int)) error {
+//
+// secretArgs are bwrap arguments that must not appear on any command line; see
+// StartWithPasta. Pass nil when nothing is private.
+func ExecRun(limits cgroups.Limits, bwrapArgs, secretArgs, shellCmd []string, onStart func(pid int)) error {
 	bwrapPath, err := embed.BwrapPath()
 	if err != nil {
 		return fmt.Errorf("bwrap not available: %w", err)
 	}
 
-	prog, args, err := runInvocation(limits, bwrapPath, bwrapArgs, shellCmd)
+	secretArgsFile := ""
+	if len(secretArgs) > 0 {
+		secretArgsFile, err = writeSecretArgs(secretArgs)
+		if err != nil {
+			return err
+		}
+		defer removeSecretArgsFile(secretArgsFile)
+	}
+
+	prog, args, err := runInvocation(limits, bwrapPath, bwrapArgs, secretArgsFile, shellCmd)
 	if err != nil {
 		return err
 	}
@@ -283,7 +309,7 @@ func (p *SandboxProcess) Wait() error {
 // which is why the file is opened by the wrapper rather than passed down.
 const secretArgsFD = "3"
 
-// secretArgsPrologue is prepended to the pasta wrapper script when bwrap has
+// secretArgsPrologue is prepended to the script that execs bwrap when bwrap has
 // private arguments. It opens the file named by the first positional argument
 // on secretArgsFD, unlinks it using the absolute rm path in the second
 // argument, and shifts both out so the wrapper sees `bwrap ...` as "$@". The read test
@@ -306,6 +332,58 @@ func resolveSecretArgsRM(lookup func(string) (string, error)) (string, error) {
 	return "", fmt.Errorf("cannot remove the private bwrap argument file: no executable rm at %s", strings.Join(paths, " or "))
 }
 
+// secretArgsMaxAge is when a private argument file is stale whatever its pid
+// says: the wrapper reads and unlinks it before the sandbox starts.
+const secretArgsMaxAge = 24 * time.Hour
+
+// SecretArgsRoot returns the directory of the private argument files:
+// $XDG_STATE_HOME/devsandbox/bwrap-args, or the same under ~/.local/state. It
+// does not create it.
+func SecretArgsRoot(homeDir string) string {
+	stateHome := os.Getenv("XDG_STATE_HOME")
+	if stateHome == "" {
+		stateHome = filepath.Join(homeDir, ".local", "state")
+	}
+	return filepath.Join(stateHome, "devsandbox", "bwrap-args")
+}
+
+// SweepSecretArgs removes the files under root that a killed launch left behind
+// and reports how many. The name starts with the pid of the launch. A missing
+// root is not an error.
+func SweepSecretArgs(root string) (int, error) {
+	entries, err := os.ReadDir(root)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, fmt.Errorf("read the private bwrap argument directory: %w", err)
+	}
+	removed := 0
+	var errs []error
+	for _, e := range entries {
+		info, err := e.Info()
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			errs = append(errs, err)
+			continue
+		}
+		owner, _, _ := strings.Cut(e.Name(), "-")
+		pid, err := strconv.Atoi(owner)
+		dead := err == nil && !procstate.Alive(pid)
+		if !dead && time.Since(info.ModTime()) < secretArgsMaxAge {
+			continue
+		}
+		if err := os.Remove(filepath.Join(root, e.Name())); err == nil {
+			removed++
+		} else if !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
 // writeSecretArgs writes args NUL-separated - the form bwrap's --args reads -
 // to a fresh 0600 file under the devsandbox state directory and returns its
 // path. That directory is chosen for the same reason as the egress marker's:
@@ -313,19 +391,18 @@ func resolveSecretArgsRM(lookup func(string) (string, error)) (string, error) {
 // be a directory bound read-write into the sandbox, so neither a running
 // session nor another local user can read or swap the file.
 func writeSecretArgs(args []string) (string, error) {
-	base := os.Getenv("XDG_STATE_HOME")
-	if base == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", fmt.Errorf("resolve the home directory for the private bwrap arguments: %w", err)
-		}
-		base = filepath.Join(home, ".local", "state")
+	home, err := os.UserHomeDir()
+	if err != nil && os.Getenv("XDG_STATE_HOME") == "" {
+		return "", fmt.Errorf("resolve the home directory for the private bwrap arguments: %w", err)
 	}
-	dir := filepath.Join(base, "devsandbox", "bwrap-args")
+	dir := SecretArgsRoot(home)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return "", fmt.Errorf("create the private bwrap argument directory %s: %w", dir, err)
 	}
-	f, err := os.CreateTemp(dir, "args-*")
+	if _, err := SweepSecretArgs(dir); err != nil {
+		fmt.Fprintf(os.Stderr, "devsandbox: a private bwrap argument file of an earlier launch could not be removed: %v\n", err)
+	}
+	f, err := os.CreateTemp(dir, strconv.Itoa(os.Getpid())+"-*")
 	if err != nil {
 		return "", fmt.Errorf("create the private bwrap argument file: %w", err)
 	}

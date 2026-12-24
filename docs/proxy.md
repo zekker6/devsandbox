@@ -945,11 +945,11 @@ sequenceDiagram
     participant Source as Host token source
     participant Upstream as Upstream API
 
+    Proxy->>Source: At launch: resolve credential<br/>from env, file, value, or command
+    Source-->>Proxy: token
     App->>Proxy: HTTPS request, no Authorization
     Note over Proxy: MITM decrypt, match host<br/>against injector globs
     alt host matches an injector
-        Proxy->>Source: Resolve credential<br/>from env, file, or value
-        Source-->>Proxy: token
         Note over Proxy: Render value_format,<br/>set header unless already set<br/>or overwrite = true
         Proxy->>Upstream: HTTPS request + Authorization
         Upstream-->>Proxy: response
@@ -973,7 +973,7 @@ Every injector is defined by the same set of fields under `[proxy.credentials.<n
 | `value_format` | Template for the header value. `{token}` is replaced with the resolved source value. Defaults to `"{token}"`. |
 | `overwrite` | When `true`, replaces any existing value for the configured header. Default `false`. |
 | `preset` | Optional name of a built-in preset whose defaults are used as the base for this injector. |
-| `[...source]` sub-table | Where the token comes from: `env`, `file`, or `value`. |
+| `[...source]` sub-table | Where the token comes from: `env`, `file`, `value`, or `command`. |
 
 A custom non-GitHub injector - no Go code required:
 
@@ -1010,8 +1010,11 @@ enabled = true
 | `env` | Read from an environment variable | `env = "DEVSANDBOX_GITHUB_TOKEN"` |
 | `file` | Read from a file (supports `~` expansion, whitespace trimmed) | `file = "~/.config/devsandbox/github-token"` |
 | `value` | Static value in config | `value = "github_pat_..."` |
+| `command` | Run a host program and read its output (global config only) | `command = ["pass", "show", "github-token"]` |
 
-When multiple fields are set, priority is: `value` > `env` > `file`. Set exactly one for clarity.
+When `value`, `env` and `file` are set together, priority is: `value` > `env` > `file`. Set exactly one for clarity. `command` cannot be combined with the others.
+
+See [Configuration: Values from a Command](configuration.md#values-from-a-command) for the rules a `command` follows and an example with fnox.
 
 ### Specificity Ordering
 
@@ -1052,9 +1055,9 @@ Export `GH_RO_TOKEN` on the host only. The sandbox sees `GH_TOKEN=placeholder`; 
 **Notes:**
 
 - Credential injection requires proxy mode (`--proxy`) with MITM enabled (the default).
-- Injectors are only active when explicitly `enabled = true` and the credential source resolves to a non-empty value. An empty source silently disables the injector - it is not a config error.
+- Injectors are only active when explicitly `enabled = true` and the credential source resolves to a non-empty value. An empty `env`, `file` or `value` source disables the injector with a warning - it is not a config error. A `command` source that fails or prints nothing stops the launch.
 - By default the injector never overwrites an existing value for its configured header. Set `overwrite = true` to change this.
-- Invalid configuration fails fast at load time: unknown `preset`, missing `host`/`header` when `enabled = true`, invalid glob, or unreadable source `file`.
+- Invalid configuration fails fast at load time: unknown `preset`, missing `host`/`header` when `enabled = true`, invalid glob, unreadable source `file`, or a failed source `command`.
 
 See [Configuration: Proxy Credentials](configuration.md#proxy-credentials) for the complete TOML reference.
 
@@ -1128,6 +1131,7 @@ Rules detect secrets using either a **source** (exact value lookup) or a **patte
 | `file` | File path (supports `~`, whitespace trimmed) | `file = "~/.secrets/token"` |
 | `env_file_key` | Key in project `.env` file | `env_file_key = "DB_PASSWORD"` |
 | `value` | Static value in config | `value = "literal-secret"` |
+| `command` | Output of a host command (global config only). See [Values from a Command](configuration.md#values-from-a-command) | `command = ["fnox", "get", "API_SECRET_KEY"]` |
 
 **Choosing an action:**
 
@@ -1162,7 +1166,7 @@ devsandbox logs proxy --json | jq 'select(.redaction_action != null)'
 
 - Content redaction requires proxy mode (`--proxy`), and MITM for anything beyond plain HTTP. What it does and does not
   cover is spelled out under [Redaction Coverage](#redaction-coverage).
-- All source values must resolve at startup. If an environment variable is missing or a file is unreadable, devsandbox exits with an error (**fail-closed**).
+- All source values must resolve at startup. If an environment variable is missing, a file is unreadable or a command fails, devsandbox exits with an error (**fail-closed**).
 - Log entries for blocked and redacted requests have secrets replaced - secrets never appear in proxy logs.
 - Redaction rules are always **additive** when merging configs. The default action uses most-restrictive-wins.
 - Redaction rules must not match values used by credential injectors. If a redaction rule (source or pattern) would match an injected credential, devsandbox exits with an error at startup. This prevents the confusing situation where credential injection adds a token and redaction immediately blocks it.

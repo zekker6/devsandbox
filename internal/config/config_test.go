@@ -929,7 +929,7 @@ func TestValidate(t *testing.T) {
 				},
 			},
 			wantErr: true,
-			errMsg:  "must set value, env, or file",
+			errMsg:  "must set value, env, file, or command",
 		},
 		{
 			name: "otlp header_sources with empty header name",
@@ -2009,7 +2009,7 @@ func TestSandboxEnvironment_ValidationErrors(t *testing.T) {
 		{
 			name: "all source fields empty",
 			env:  map[string]source.Source{"X": {}},
-			want: "must set value, env, or file",
+			want: "must set value, env, file, or command",
 		},
 	}
 	for _, tt := range tests {

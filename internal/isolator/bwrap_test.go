@@ -128,7 +128,7 @@ func TestBwrapLaunchCarriesTheConfiguredLimits(t *testing.T) {
 					gotLaunch, got = "startWithPasta", l
 					return nil, sentinel
 				},
-				execRun: func(l cgroups.Limits, _, _ []string, onStart func(int)) error {
+				execRun: func(l cgroups.Limits, _, _, _ []string, onStart func(int)) error {
 					gotLaunch, got = "execRun", l
 					// The real launcher reports the started PID here, and the
 					// monitor attaches from it. PID 0 has no cgroup, so the
@@ -160,7 +160,7 @@ func TestBwrapLaunchUnlimitedPassesZeroLimits(t *testing.T) {
 	sentinel := errors.New("stub launcher")
 
 	prev := launchers
-	launchers = bwrapLaunchers{execRun: func(l cgroups.Limits, _, _ []string, _ func(int)) error {
+	launchers = bwrapLaunchers{execRun: func(l cgroups.Limits, _, _, _ []string, _ func(int)) error {
 		got = l
 		return sentinel
 	}}
@@ -570,7 +570,7 @@ func TestBwrapNonProxyLaunchNeedsNoFirewall(t *testing.T) {
 
 	var launched bool
 	prev := launchers
-	launchers = bwrapLaunchers{execRun: func(cgroups.Limits, []string, []string, func(int)) error {
+	launchers = bwrapLaunchers{execRun: func(cgroups.Limits, []string, []string, []string, func(int)) error {
 		launched = true
 		return nil
 	}}
@@ -595,7 +595,7 @@ func TestBwrapLaunchExecRunMapsExitStatus(t *testing.T) {
 
 	prev := launchers
 	launchers = bwrapLaunchers{
-		execRun: func(cgroups.Limits, []string, []string, func(int)) error { return ee },
+		execRun: func(cgroups.Limits, []string, []string, []string, func(int)) error { return ee },
 	}
 	t.Cleanup(func() { launchers = prev })
 

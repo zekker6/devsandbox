@@ -1,6 +1,7 @@
 package proxy
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"os"
@@ -195,7 +196,10 @@ func applyGitHubFallback(presetName string, userSetSource bool, token string) st
 //
 // Returns an error for invalid configs: unknown preset, missing host or
 // header after preset expansion when enabled, source-file read errors,
-// invalid glob pattern.
+// invalid glob pattern, or a source command that fails or prints no credential.
+//
+// untrustedRoots are the host directories sandboxed code can write; a source
+// command must not run a program from them.
 //
 // Source resolving to empty (env unset, file empty) silently disables the
 // injector with a notice.Warn — that is the documented "credential not set
@@ -204,7 +208,7 @@ func applyGitHubFallback(presetName string, userSetSource bool, token string) st
 // The returned slice is sorted by descending specificity (exact > longer
 // glob > shorter glob), with name-ascending tiebreak. Disabled injectors
 // (token empty after resolution) are excluded.
-func BuildCredentialInjectors(credentials map[string]any) ([]CredentialInjector, error) {
+func BuildCredentialInjectors(ctx context.Context, credentials map[string]any, untrustedRoots []string) ([]CredentialInjector, error) {
 	if len(credentials) == 0 {
 		return nil, nil
 	}
@@ -220,7 +224,7 @@ func BuildCredentialInjectors(credentials map[string]any) ([]CredentialInjector,
 	built := make([]*GenericInjector, 0, len(names))
 	for _, name := range names {
 		cfg, _ := credentials[name].(map[string]any)
-		injector, err := buildOne(name, cfg)
+		injector, err := buildOne(ctx, name, cfg, untrustedRoots)
 		if err != nil {
 			return nil, err
 		}
@@ -249,7 +253,7 @@ func BuildCredentialInjectors(credentials map[string]any) ([]CredentialInjector,
 // buildOne resolves preset + user overlay for a single injector entry and
 // returns either the constructed injector, nil (disabled silently), or an
 // error.
-func buildOne(name string, raw map[string]any) (*GenericInjector, error) {
+func buildOne(ctx context.Context, name string, raw map[string]any, untrustedRoots []string) (*GenericInjector, error) {
 	var cfg credentialConfig
 	if err := config.DecodeSection(raw, &cfg); err != nil {
 		return nil, fmt.Errorf("credential injector %q: %w", name, err)
@@ -311,39 +315,32 @@ func buildOne(name string, raw map[string]any) (*GenericInjector, error) {
 		return nil, fmt.Errorf("credential injector %q: header is required when enabled = true", name)
 	}
 
-	// Step 5: resolve [...source]. User source wins; otherwise preset
-	// default; otherwise nil. An empty [...source] sub-table decodes to a
-	// non-nil but zero-valued *Source — treat that as "no source set" so it
-	// doesn't shadow a preset's DefaultSource.
-	userSrc := cfg.Source
-	userSetSource := !userSrc.IsZero()
-	var src *source.Source
-	if userSetSource {
-		src = userSrc
-	} else {
-		src = preset.DefaultSource
-	}
-
-	// Step 6: resolve to a token string.
+	// Step 5: resolve [...source] to a token string. User source wins;
+	// otherwise preset default; otherwise empty. An empty [...source]
+	// sub-table decodes to a non-nil but zero-valued source - treat that as
+	// "no source set" so it doesn't shadow a preset's DefaultSource.
+	userSetSource := !cfg.Source.IsZero()
 	var token string
-	if src != nil {
-		val, err := src.Resolve()
-		if err != nil {
-			return nil, fmt.Errorf("credential injector %q: %w", name, err)
-		}
-		token = val
+	var err error
+	if userSetSource {
+		token, err = cfg.Source.ResolveHeaderOnHost(ctx, untrustedRoots)
+	} else {
+		token, err = preset.DefaultSource.Resolve()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("credential injector %q: %w", name, err)
 	}
 
-	// Step 7: github preset GH_TOKEN fallback.
+	// Step 6: github preset GH_TOKEN fallback.
 	token = applyGitHubFallback(presetName, userSetSource, token)
 
-	// Step 8: empty token -> silently disabled (with warning), no error.
+	// Step 7: empty token -> silently disabled (with warning), no error.
 	if token == "" {
 		notice.Warn("credential injector %q: no token resolved, skipping", name)
 		return nil, nil
 	}
 
-	// Step 9: compile matcher (see compileHostMatcher).
+	// Step 8: compile matcher (see compileHostMatcher).
 	g := &GenericInjector{
 		name:        name,
 		host:        host,

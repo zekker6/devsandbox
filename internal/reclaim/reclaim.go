@@ -10,7 +10,7 @@
 //
 // # Import direction
 //
-// This package imports the owning packages (internal/sandbox,
+// This package imports the owning packages (internal/bwrap, internal/sandbox,
 // internal/sandbox/tools, internal/session, internal/egress,
 // internal/herdrstate, internal/logrotate, internal/notice,
 // internal/probecache, internal/proxy).
@@ -47,6 +47,7 @@ import (
 	"path/filepath"
 	"slices"
 
+	"devsandbox/internal/bwrap"
 	"devsandbox/internal/egress"
 	"devsandbox/internal/herdrstate"
 	"devsandbox/internal/logrotate"
@@ -223,6 +224,16 @@ var catalogue = []Location{
 		Name:  "probe caches",
 		Path:  func(t Target) string { return probecache.Dir(t.HomeDir) },
 		Sweep: func(t Target) (int, error) { return probecache.Sweep(probecache.Dir(t.HomeDir)) },
+	},
+	// Private bwrap arguments: one 0600 file per bwrap launch with values that
+	// must stay off command lines, named by pid. The wrapper unlinks it before
+	// bwrap starts; a kill before that strands secrets. Every launch that writes
+	// one sweeps too. A file goes once its pid is dead or after 24 hours, which
+	// no launch needs it for, so a recycled pid does not keep it.
+	{
+		Name:  "private bwrap arguments",
+		Path:  func(t Target) string { return bwrap.SecretArgsRoot(t.HomeDir) },
+		Sweep: func(t Target) (int, error) { return bwrap.SweepSecretArgs(bwrap.SecretArgsRoot(t.HomeDir)) },
 	},
 	// 7. Run directories: one socket directory per running devsandbox process,
 	// named by pid. Swept on every launch by cleanupStaleRunDirs before any

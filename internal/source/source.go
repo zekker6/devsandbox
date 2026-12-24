@@ -1,9 +1,11 @@
 // Package source resolves string values from pluggable sources:
-// a literal value, a host environment variable, or a file on disk.
-// Used by proxy credential injection and sandbox environment variables.
+// a literal value, a host environment variable, a file on disk, or the output of
+// a host command. Used by proxy credential injection, redaction rules, OTLP
+// headers and sandbox environment variables.
 package source
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -11,16 +13,20 @@ import (
 )
 
 // Source describes where a value comes from. When multiple fields are set,
-// priority is Value > Env > File.
+// priority is Value > Env > File. Command cannot be combined with the others.
 type Source struct {
 	Value string // static value
 	Env   string // host env var name
 	File  string // file path (supports ~ expansion, whitespace trimmed)
+	// Command is the argv of a host program that prints the value. It runs only
+	// through ResolveOnHost, and never comes from a project config.
+	Command []string
 }
 
-// IsZero reports whether no source field is populated.
+// IsZero reports whether no source field is populated. An empty Command list
+// counts as populated, so it is rejected instead of read as "no source".
 func (s *Source) IsZero() bool {
-	return s == nil || (s.Value == "" && s.Env == "" && s.File == "")
+	return s == nil || (s.Value == "" && s.Env == "" && s.File == "" && s.Command == nil)
 }
 
 // Resolve returns the value from the first non-empty field in priority
@@ -32,9 +38,15 @@ func (s *Source) IsZero() bool {
 //
 // When File is set and the file cannot be read, Resolve returns a
 // wrapped error. Missing env vars are not an error.
+//
+// A Command is an error here: a caller that did not run it must not read it as
+// an empty value.
 func (s *Source) Resolve() (string, error) {
 	if s == nil {
 		return "", nil
+	}
+	if s.Command != nil {
+		return "", errors.New("command source was not run")
 	}
 	if s.Value != "" {
 		return s.Value, nil

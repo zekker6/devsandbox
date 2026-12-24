@@ -1312,7 +1312,7 @@ func TestServer_CredentialInjector_SpecificityOrder(t *testing.T) {
 			"source":       map[string]any{"value": "W"},
 		},
 	}
-	injs, err := BuildCredentialInjectors(cfg)
+	injs, err := buildInjectors(t, cfg)
 	if err != nil {
 		t.Fatal(err)
 	}

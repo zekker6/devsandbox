@@ -19,7 +19,7 @@ This creates `~/.config/devsandbox/config.toml` with documented defaults.
 | Section | Key Fields | Details |
 | --- | --- | --- |
 | `[proxy]` | `enabled`, `port`, `mitm`, `ca_key_type`, `max_log_body_bytes`, `extra_env`, `extra_ca_env` | [Proxy Settings](#proxy-settings) |
-| `[proxy.credentials.<name>]` | `enabled`, `source.env/file/value` | [Proxy Credentials](#proxy-credentials) |
+| `[proxy.credentials.<name>]` | `enabled`, `source.env/file/value`, [`source.command`](#values-from-a-command) (global config only) | [Proxy Credentials](#proxy-credentials) |
 | `[proxy.redaction]` | `enabled`, `default_action`, `max_scan_bytes`, `rules` | [Content Redaction](#content-redaction) |
 | `[proxy.filter]` | `default_action`, `ask_timeout`, `cache_decisions`, `rules` | [Proxy Mode docs](proxy.md#http-filtering) |
 | `[sandbox]` | `isolation`, `base_path`, `max_age`, `use_embedded`, `hide_env_files`, `config_visibility` | [Sandbox Settings](#sandbox-settings) |
@@ -161,7 +161,7 @@ launch warns until you remove that sandbox's `.ca` directory - see
 
 ### Proxy Credentials
 
-Inject authentication credentials into requests for specific domains. Credentials are read from a configurable source (host env var, file, or static value) and added to matching requests. The token never enters the sandbox.
+Inject authentication credentials into requests for specific domains. Credentials are read from a configurable source (host env var, file, static value, or the output of a host command) and added to matching requests. The token never enters the sandbox.
 
 See [Proxy: Credential Injection](proxy.md#credential-injection) for how this works and when to use it.
 
@@ -176,6 +176,7 @@ enabled = true
 # env = "DEVSANDBOX_GITHUB_TOKEN"
 # file = "~/.config/devsandbox/github-token"
 # value = "github_pat_..."
+# command = ["fnox", "get", "GITHUB_TOKEN"]   # global config only, see "Values from a Command"
 
 # Optional: replace any header value already on the request.
 # Useful when a CLI inside the sandbox (e.g. `gh`) refuses to run without a
@@ -207,7 +208,7 @@ value_format = "{token}"
 | `value_format` | string with `{token}` placeholder | preset value or `"{token}"` | no |
 | `overwrite` | bool | `false` | no |
 | `preset` | string | `""` (or section name if it matches a built-in) | no |
-| `[...source]` sub-table | `env` / `file` / `value` | preset's default source | no |
+| `[...source]` sub-table | `env` / `file` / `value` / `command` | preset's default source | no |
 
 **Built-in presets:**
 
@@ -217,7 +218,9 @@ value_format = "{token}"
 
 A section named after a built-in preset (e.g. `[proxy.credentials.github]`) auto-applies the preset; user fields override preset defaults.
 
-**Source priority:** `value` > `env` > `file`. Set exactly one for clarity.
+**Project files:** if the global config or an include defines a credential, a project `.devsandbox.toml` can only disable it (`enabled = false`). Other changes to it are ignored with a warning, because the sandbox can write that file and could send the credential to another server. Use an [include](#conditional-includes) to change a credential for some projects. A project file you trust can still define credentials of its own, which can read host variables and files, so check them before you approve it.
+
+**Source priority:** `value` > `env` > `file`. Set exactly one for clarity. `command` cannot be combined with the others; see [Values from a Command](#values-from-a-command).
 
 **Specificity ordering:** when multiple injectors could match the same host, the most-specific one wins (exact > longer literal > shorter glob), tie-broken by name alphabetically.
 
@@ -251,7 +254,7 @@ sandbox, may only lower it.
 name = "api-key"
 action = "block"          # Optional: override default_action
 [proxy.redaction.rules.source]
-env = "API_SECRET_KEY"    # Or: file, env_file_key, value
+env = "API_SECRET_KEY"    # Or: file, env_file_key, value, command
 ```
 
 **Pattern-based** - match regex patterns:
@@ -271,6 +274,7 @@ pattern = "sk-[a-zA-Z0-9]{20,}"
 | `file` | File path (supports `~`, whitespace trimmed) |
 | `env_file_key` | Key in project `.env` file |
 | `value` | Static value in config |
+| `command` | Output of a host command, global config only. See [Values from a Command](#values-from-a-command) |
 
 Redaction rules are always additive when merging configs. The `default_action` uses most-restrictive-wins (`block` > `redact` > `log`).
 
@@ -661,7 +665,7 @@ read `.env` itself. Both expose every matching file to sandboxed code, so prefer
 
 ### Sandbox Environment Variables
 
-`[sandbox.environment.<NAME>]` sets explicit env vars inside the sandbox using the same source model as proxy credentials (`value` / `env` / `file`, priority `value > env > file`).
+`[sandbox.environment.<NAME>]` sets explicit env vars inside the sandbox using the same source model as proxy credentials (`value` / `env` / `file`, priority `value > env > file`, or [`command`](#values-from-a-command)).
 
 ```toml
 [sandbox.environment.GH_TOKEN]
@@ -672,6 +676,9 @@ env = "HOST_VAR_NAME"
 
 [sandbox.environment.FROM_FILE]
 file = "~/.config/devsandbox/token"
+
+[sandbox.environment.DB_PASSWORD]
+command = ["fnox", "get", "DB_PASSWORD"]   # global config only
 ```
 
 **Resolution semantics:**
@@ -680,8 +687,48 @@ file = "~/.config/devsandbox/token"
 - `env = "X"` with host `X` unset - variable is skipped entirely (same as `env_passthrough`).
 - `env = "X"` with host `X` set - the host value is passed (empty string is passed as empty).
 - `file = "..."` that cannot be read - startup error.
+- `command = [...]` that fails or prints nothing - startup error.
+
+**The sandbox can read every value set here.** For an HTTP token, use [proxy credentials](#proxy-credentials) instead, which keep it on the host. Values from `command` are kept off the bwrap and container engine command lines, so other local users do not see them in `ps`. Values from `value`, `env` and `file` do appear there.
+
+On the docker and krun backends, a `command` value reaches the engine CLI through its own environment. A `command` therefore cannot set a variable that the CLI reads itself: `PATH`, `HOME`, `TMPDIR`, the proxy variables, and names that start with `DOCKER_`, `CONTAINER`, `PODMAN_`, `XDG_`, `LD_`, `DYLD_` or `SSL_CERT_`. The launch stops and names the variable.
+
+While a docker or krun container runs, `docker inspect` or `podman inspect` shows its variables to anyone who can use the engine. A container that `keep_container` keeps does not store `command` values: each session sends them again.
 
 **Conflict with `env_passthrough`:** declaring the same variable name in both `env_passthrough` and `environment` is a configuration error - devsandbox fails startup with a message naming the variable. Declare each variable in exactly one place.
+
+### Values from a Command
+
+A `command` source runs a program on the host and uses what it prints, so a secret can stay in a secret manager such as [fnox](https://fnox.jdx.dev/), 1Password or `pass`, or come from your own script:
+
+```toml
+# ~/.config/devsandbox/config.toml
+[proxy.credentials.github]
+enabled = true
+
+[proxy.credentials.github.source]
+command = ["fnox", "get", "GITHUB_TOKEN"]
+```
+
+| Where | What the value is used for |
+| --- | --- |
+| `[proxy.credentials.<name>.source]` | A header the proxy adds. The value stays on the host. |
+| `[proxy.redaction.rules.source]` | The secret to look for in requests. The value stays on the host. |
+| `[logging.receivers.header_sources.<header>]` | A header sent to your log collector. The value stays on the host. |
+| `[sandbox.environment.<NAME>]` | An environment variable **inside** the sandbox. |
+
+The program must print only the value on stdout. Surrounding whitespace is trimmed. The value can have several lines, except for the two header uses, which also refuse control characters such as color codes.
+
+- **It runs once per source, on the host, at launch.** A value that expires during a session is not refreshed; start a new session. A disabled injector, disabled redaction and `--info` do not run commands.
+- **It is a list of arguments, not a shell command line.** For pipes or variables, use a script or `["sh", "-c", "..."]`. A leading `~` is expanded in each argument.
+- **It is a host-level setting,** read from the global config and its includes. The sandbox can write a project `.devsandbox.toml`, so a `command` there is ignored with a warning, together with what contains it: the credential `source`, the redaction rule, the log receiver, or the variable. To use a command for some projects only, set it in an [include](#conditional-includes).
+- **It runs in your home directory, not in the project.** Secret managers such as fnox read config from the current directory, and the sandbox can write the project. Tool versions that mise sets only for the project do not apply either.
+- **The program must be a name on `PATH` or an absolute path, and must not be in a directory that a sandbox can write.** These are the project and the repository it is in, the projects of all sandboxes in `devsandbox sandboxes list`, directories mounted `readwrite`, the sandbox storage and the shared temp directory. If the launch stops because of a project you no longer use, remove its sandbox with `devsandbox sandboxes prune`. A project whose sandbox you already removed is not in the list.
+- **The command does not get variables that point into those directories,** such as `PYTHONPATH=/path/to/project/src`, because many programs load code from them. `PATH` keeps its other entries. If the command fails, the error names the variables it ran without.
+- **devsandbox does not check the arguments,** so do not point them at files in a project.
+- **Any failure stops the launch:** a missing program, a non-zero exit, no output, or no result in 60 seconds.
+- **Its stderr goes to your terminal,** so you see errors and unlock prompts. Its stdin is empty; a program that asks for a passphrase must read it from the terminal device.
+- **It cannot be combined** with another source field.
 
 ### Custom Mounts
 
@@ -1156,8 +1203,8 @@ headers = { "X-Team" = "platform" }
 #### Authenticating to an Auth-Enforced Endpoint
 
 To send logs to an endpoint that requires an auth header, use `header_sources`
-instead of `headers`. Sources resolve at runtime from a host environment
-variable, a file, or a literal value, so secrets stay out of the config file
+instead of `headers`. Sources resolve at launch from a host environment
+variable, a file, a literal value, or a host command, so secrets stay out of the config file
 (and out of the sandbox - header sources are resolved on the host).
 
 ```toml
@@ -1173,10 +1220,15 @@ env = "OTLP_AUTH_TOKEN"
 # Or read from a file (whitespace is trimmed; ~ is expanded)
 [logging.receivers.header_sources."X-API-Key"]
 file = "~/.config/devsandbox/otlp-key"
+
+# Or run a host command (global config only)
+[logging.receivers.header_sources."X-Tenant-Token"]
+command = ["fnox", "get", "OTLP_TENANT_TOKEN"]
 ```
 
-Each source must set exactly one of `value`, `env`, or `file` (priority:
-`value` > `env` > `file`). If a source resolves to an empty string (e.g. the
+Each source must set exactly one of `value`, `env`, `file`, or
+[`command`](#values-from-a-command) (priority: `value` > `env` > `file`; `command`
+cannot be combined). If a source resolves to an empty string (e.g. the
 env var is unset or the file is empty), startup fails - devsandbox will not
 silently send unauthenticated logs.
 

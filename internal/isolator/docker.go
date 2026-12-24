@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -365,6 +366,7 @@ func (d *DockerIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 		ProxyExtraCAEnv:  sandboxCfg.ProxyExtraCAEnv,
 		EnvPassthrough:   sandboxCfg.EnvPassthrough,
 		EnvVars:          sandboxCfg.EnvVars,
+		SecretEnvVars:    sandboxCfg.SecretEnvVars,
 		Environment:      make(map[string]string),
 		ToolsConfig:      sandboxCfg.ToolsConfig,
 		DefaultMountMode: sandboxCfg.DefaultMountMode,
@@ -883,10 +885,14 @@ func (d *DockerIsolator) miseExecArgs(cfg *Config, containerName string, command
 	args := []string{
 		"exec",
 		"-u", fmt.Sprintf("%d:%d", os.Getuid(), os.Getgid()),
-		"-e", "MISE_GLOBAL_CONFIG_FILE=/dev/null",
-		"-e", "MISE_OFFLINE=0",
 		"--workdir", cfg.ProjectDir,
 	}
+	args = append(args, secretEnvArgs(cfg)...)
+	// After the user's variables: the engine takes the last value of a name.
+	args = append(args,
+		"-e", "MISE_GLOBAL_CONFIG_FILE=/dev/null",
+		"-e", "MISE_OFFLINE=0",
+	)
 	args = append(args, d.proxyEnvArgs(cfg)...)
 	args = append(args, containerName)
 	return append(args, command...)
@@ -1116,6 +1122,9 @@ func userConfiguredEnv(cfg *Config, name string) bool {
 	if _, ok := cfg.EnvVars[name]; ok {
 		return true
 	}
+	if _, ok := cfg.SecretEnvVars[name]; ok {
+		return true
+	}
 	for _, n := range cfg.EnvPassthrough {
 		if n == name {
 			if _, set := os.LookupEnv(name); set {
@@ -1145,6 +1154,7 @@ func (d *DockerIsolator) buildExecArgs(cfg *Config, containerName string) []stri
 	}
 	args = append(args, "-u", sandboxUserSpec())
 	args = append(args, d.toolEnvArgs(cfg)...)
+	args = append(args, secretEnvArgs(cfg)...)
 	args = append(args, d.proxyEnvArgs(cfg)...)
 	args = append(args, containerName)
 	if len(cfg.Command) > 0 {
@@ -1382,6 +1392,11 @@ func (d *DockerIsolator) buildCommonArgs(cfg *Config) ([]string, error) {
 	sort.Strings(evNames)
 	for _, k := range evNames {
 		args = append(args, "-e", k+"="+cfg.EnvVars[k])
+	}
+	// The engine stores these values in the container config. A kept container
+	// gets them on every exec instead, so none outlives the session.
+	if !d.config.KeepContainer {
+		args = append(args, secretEnvArgs(cfg)...)
 	}
 
 	// .env hiding — mount /dev/null over .env files at container creation time.
@@ -1657,19 +1672,58 @@ func (d *DockerIsolator) proxyEnvArgs(cfg *Config) []string {
 	return args
 }
 
+// secretEnvArgs names each SecretEnvVars entry without its value, for the
+// reason proxyEnvArgs gives; commandEnv supplies the values.
+func secretEnvArgs(cfg *Config) []string {
+	var args []string
+	for _, name := range slices.Sorted(maps.Keys(cfg.SecretEnvVars)) {
+		args = append(args, "-e", name)
+	}
+	return args
+}
+
+// CheckSecretEnvNames refuses a secret variable whose name the engine CLI or
+// its loader reads itself. The value travels through the CLI's environment, so
+// a DOCKER_HOST meant for the sandbox would send the launch to another daemon.
+// bwrap has no such CLI and takes any name.
+func CheckSecretEnvNames(backend Backend, vars map[string]string) error {
+	if backend == BackendBwrap {
+		return nil
+	}
+	for _, name := range slices.Sorted(maps.Keys(vars)) {
+		upper := strings.ToUpper(name)
+		reserved := slices.Contains([]string{"PATH", "HOME", "TMPDIR", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY"}, upper) ||
+			slices.ContainsFunc([]string{"DOCKER_", "CONTAINER", "PODMAN_", "XDG_", "LD_", "DYLD_", "SSL_CERT_"}, func(prefix string) bool {
+				return strings.HasPrefix(upper, prefix)
+			})
+		if reserved {
+			return fmt.Errorf("sandbox.environment[%q]: a command cannot set this variable on the %s backend, because the %s CLI reads it too; use env or file", name, backend, backend)
+		}
+	}
+	return nil
+}
+
 // commandEnv is the environment the engine CLI runs with: the invoking
-// environment plus every Secret proxy variable proxyEnvArgs named without a
-// value. Nil - inherit unchanged - when there is nothing to add, so a launch
+// environment plus every variable secretEnvArgs and proxyEnvArgs named without
+// a value. Nil - inherit unchanged - when there is nothing to add, so a launch
 // without the proxy is exactly what it was.
 func (d *DockerIsolator) commandEnv(cfg *Config) []string {
 	var env []string
+	for _, name := range slices.Sorted(maps.Keys(cfg.SecretEnvVars)) {
+		env = append(env, name+"="+cfg.SecretEnvVars[name])
+	}
+	proxied := false
 	for _, v := range d.proxyVars(cfg) {
 		if v.Secret {
 			env = append(env, v.Name+"="+v.Value)
+			proxied = true
 		}
 	}
 	if env == nil {
 		return nil
+	}
+	if !proxied {
+		return append(os.Environ(), env...)
 	}
 	// The engine CLI honours HTTP(S)_PROXY for its own daemon transport on a
 	// tcp:// DOCKER_HOST (go-connections ConfigureTransport), which would send
@@ -2082,6 +2136,11 @@ func (d *DockerIsolator) configHash(cfg *Config) string {
 	sort.Strings(envKeys)
 	for _, k := range envKeys {
 		_, _ = fmt.Fprintf(h, "env=%s=%s\n", k, cfg.Environment[k])
+	}
+	// Names only: every exec re-sends the current values, so a rotated secret
+	// needs no new container, but a removed one must leave the kept container.
+	for _, k := range slices.Sorted(maps.Keys(cfg.SecretEnvVars)) {
+		_, _ = fmt.Fprintf(h, "secretenv=%s\n", k)
 	}
 
 	// .env file hiding — bind /dev/null over .env files at creation time.

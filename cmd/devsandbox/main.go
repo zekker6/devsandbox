@@ -30,6 +30,7 @@ import (
 	"devsandbox/internal/sandbox/mounts"
 	"devsandbox/internal/sandbox/tools"
 	"devsandbox/internal/session"
+	"devsandbox/internal/source"
 	"devsandbox/internal/version"
 	"devsandbox/internal/worktree"
 )
@@ -292,11 +293,6 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		cfg.ProxyMITM = false
 	}
 	cfg.EnvPassthrough = appCfg.Sandbox.EnvPassthrough
-	resolvedEnv, envErr := config.ResolveSandboxEnvironment(appCfg.Sandbox.Environment)
-	if envErr != nil {
-		return fmt.Errorf("resolve sandbox environment: %w", envErr)
-	}
-	cfg.EnvVars = resolvedEnv
 
 	// CLI override for git mode
 	if cmd.Flags().Changed("git-mode") {
@@ -331,6 +327,38 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 	if showInfo {
 		printInfo(cfg)
 		return nil
+	}
+
+	// Every source is resolved here, after --info, which must not run commands,
+	// and before the launch changes anything: once --rm registers its teardown,
+	// a source that fails takes the --worktree checkout with it.
+	var untrustedRoots []string
+	stopSources := timer.Phase("config_sources")
+	if appCfg.UsesSourceCommands() {
+		untrustedRoots, err = sourceUntrustedRoots(cfg, projectDir)
+	}
+	if err == nil {
+		cfg.EnvVars, cfg.SecretEnvVars, err = config.ResolveSandboxEnvironment(cmd.Context(), appCfg.Sandbox.Environment, untrustedRoots)
+	}
+	if err == nil {
+		err = isolator.CheckSecretEnvNames(iso.Name(), cfg.SecretEnvVars)
+	}
+	if err == nil {
+		appCfg.Logging.Receivers, err = config.RunHeaderCommands(cmd.Context(), appCfg.Logging.Receivers, untrustedRoots)
+	}
+	var credentialInjectors []proxy.CredentialInjector
+	var redaction *proxy.RedactionConfig
+	if err == nil && cfg.ProxyEnabled {
+		credentialInjectors, err = proxy.BuildCredentialInjectors(cmd.Context(), appCfg.Proxy.Credentials, untrustedRoots)
+		if err != nil {
+			err = fmt.Errorf("build credential injectors: %w", err)
+		} else {
+			redaction, err = buildRedactionConfig(cmd.Context(), &appCfg.Proxy.Redaction, untrustedRoots)
+		}
+	}
+	stopSources()
+	if err != nil {
+		return err
 	}
 
 	// Before anything below creates or touches this project's sandbox, so an
@@ -584,12 +612,9 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		pCfg.LogFilterDecisions = appCfg.Logging.LogFilterDecisions
 		pCfg.MaxLogBodyBytes = appCfg.Proxy.MaxLogBodyBytes
 		pCfg.CAKeyType = appCfg.Proxy.CAKeyType
-		pCfg.CredentialInjectors, err = proxy.BuildCredentialInjectors(appCfg.Proxy.Credentials)
-		if err != nil {
-			return fmt.Errorf("build credential injectors: %w", err)
-		}
+		pCfg.CredentialInjectors = credentialInjectors
 		pCfg.Filter = buildFilterConfig(appCfg, cmd, filterDefault, allowDomains, blockDomains)
-		pCfg.Redaction = buildRedactionConfig(&appCfg.Proxy.Redaction)
+		pCfg.Redaction = redaction
 		pCfg.LogSkip = buildLogSkipConfig(appCfg)
 		pCfg.ProjectDir = projectDir
 
@@ -1097,17 +1122,18 @@ func buildLogSkipConfig(appCfg *config.Config) *proxy.LogSkipConfig {
 	return cfg
 }
 
-// buildRedactionConfig converts config types to proxy redaction types.
-func buildRedactionConfig(cfg *config.ProxyRedactionConfig) *proxy.RedactionConfig {
+// buildRedactionConfig converts config types to proxy redaction types. A source
+// command runs here, only when redaction is enabled, and becomes a static value.
+func buildRedactionConfig(ctx context.Context, cfg *config.ProxyRedactionConfig, untrustedRoots []string) (*proxy.RedactionConfig, error) {
 	if cfg == nil {
-		return nil
+		return nil, nil
 	}
 	redCfg := &proxy.RedactionConfig{
 		Enabled:       cfg.Enabled,
 		DefaultAction: proxy.RedactionAction(cfg.DefaultAction),
 		MaxScanBytes:  cfg.MaxScanBytes,
 	}
-	for _, r := range cfg.Rules {
+	for i, r := range cfg.Rules {
 		rule := proxy.RedactionRule{
 			Name:    r.Name,
 			Action:  proxy.RedactionAction(r.Action),
@@ -1120,10 +1146,21 @@ func buildRedactionConfig(cfg *config.ProxyRedactionConfig) *proxy.RedactionConf
 				File:       r.Source.File,
 				EnvFileKey: r.Source.EnvFileKey,
 			}
+			if r.Source.Command != nil && redCfg.IsEnabled() {
+				if r.Source.EnvFileKey != "" {
+					return nil, fmt.Errorf("redaction rule %q: command cannot be combined with env_file_key", rule.GetName(i))
+				}
+				src := source.Source{Value: r.Source.Value, Env: r.Source.Env, File: r.Source.File, Command: r.Source.Command}
+				secret, err := src.ResolveOnHost(ctx, untrustedRoots)
+				if err != nil {
+					return nil, fmt.Errorf("redaction rule %q: %w", rule.GetName(i), err)
+				}
+				rule.Source = &proxy.RedactionSource{Value: secret}
+			}
 		}
 		redCfg.Rules = append(redCfg.Rules, rule)
 	}
-	return redCfg
+	return redCfg, nil
 }
 
 // proxyResult holds the running proxy server and its cleanup/signal handling.

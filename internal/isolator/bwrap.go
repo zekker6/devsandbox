@@ -230,7 +230,7 @@ func (b *BwrapIsolator) debugArgs(bwrapArgs, secretArgs, shellCmd []string) erro
 // every check in this package - and in internal/bwrap - green.
 type bwrapLaunchers struct {
 	startWithPasta func(cgroups.Limits, []string, []string, []string, []string, egress.Lockdown, egress.Tools) (*bwrap.SandboxProcess, error)
-	execRun        func(cgroups.Limits, []string, []string, func(pid int)) error
+	execRun        func(cgroups.Limits, []string, []string, []string, func(pid int)) error
 }
 
 // launchers is process-global and swapped by tests, so those tests must not call
@@ -298,17 +298,10 @@ func (b *BwrapIsolator) launchWithEgress(cfg *RunConfig, bwrapArgs, secretArgs, 
 }
 
 func (b *BwrapIsolator) launchPlain(cfg *RunConfig, bwrapArgs, secretArgs, shellCmd []string) error {
-	// Only the pasta path has a wrapper to hand bwrap a private argument file,
-	// and only proxy mode produces private arguments. Refuse rather than let
-	// the credential fall back onto the command line.
-	if len(secretArgs) > 0 {
-		return errors.New("private bwrap arguments are only supported on the proxy launch path")
-	}
-
 	cfg.StartupTimer.FlushToInfo()
 
 	var monitor *oomMonitor
-	waitErr := launchers.execRun(b.config.Limits, bwrapArgs, shellCmd, func(pid int) {
+	waitErr := launchers.execRun(b.config.Limits, bwrapArgs, secretArgs, shellCmd, func(pid int) {
 		monitor = startOOMMonitor(cfg, b.config.Limits, pid)
 	})
 	monitor.finish(waitErr)

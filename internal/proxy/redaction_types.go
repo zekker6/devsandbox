@@ -176,4 +176,7 @@ type RedactionMatch struct {
 	Location string
 	// Action is this specific rule's action.
 	Action RedactionAction
+	// rule indexes the engine's compiled rules. Names can repeat: a project
+	// rule may share one with a host rule.
+	rule int
 }

@@ -3,7 +3,9 @@ package config
 
 import (
 	"cmp"
+	"fmt"
 	"maps"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -283,6 +285,12 @@ func mergeAnyMap(base, overlay map[string]any) map[string]any {
 // config the user wrote. Clamping those silently dropped a raise the user
 // asked for, which is the failure mode a limit must never have.
 func mergeProjectConfig(base, local *Config) *Config {
+	if local != nil {
+		local = withoutCommands(local)
+		if base != nil {
+			local = withoutHostCredentialChanges(base, local)
+		}
+	}
 	merged := mergeConfigs(base, local)
 	if merged == base || base == nil {
 		return merged
@@ -334,6 +342,148 @@ func mergeProjectConfig(base, local *Config) *Config {
 	keepHostHcCommands(base, local, merged)
 
 	return merged
+}
+
+// withoutCommands returns local without the sources that name a command, and
+// warns about each. A command runs on the host at launch, and the sandbox can
+// write the project file.
+//
+// What holds the command goes whole, before the merge, so a value the host
+// config sets for the same name survives and nothing local set beside the
+// command takes effect in its place. For a redaction rule that is the rule, and
+// for an OTLP header the receiver, which would otherwise send without it.
+func withoutCommands(local *Config) *Config {
+	out := *local
+	drop := func(what string) {
+		notice.Warn("%s in %s is ignored; it sets a command, which is a host-level setting, "+
+			"read from %s and its includes only", what, LocalConfigFile, ConfigPath())
+	}
+
+	out.Proxy.Credentials = maps.Clone(local.Proxy.Credentials)
+	for _, name := range slices.Sorted(maps.Keys(local.Proxy.Credentials)) {
+		if !setsSourceCommand(local.Proxy.Credentials[name]) {
+			continue
+		}
+		drop(joinKey("proxy.credentials", name) + ".source")
+		section, _ := local.Proxy.Credentials[name].(map[string]any)
+		section = maps.Clone(section)
+		maps.DeleteFunc(section, func(key string, _ any) bool { return strings.EqualFold(key, "source") })
+		out.Proxy.Credentials[name] = section
+	}
+
+	out.Proxy.Redaction.Rules = nil
+	for i, rule := range local.Proxy.Redaction.Rules {
+		if rule.Source != nil && rule.Source.Command != nil {
+			drop(fmt.Sprintf("proxy.redaction.rules[%d] (%q)", i, rule.Name))
+			continue
+		}
+		out.Proxy.Redaction.Rules = append(out.Proxy.Redaction.Rules, rule)
+	}
+
+	out.Logging.Receivers = nil
+	for i, r := range local.Logging.Receivers {
+		if setsHeaderCommand(r) {
+			drop(fmt.Sprintf("logging.receivers[%d]", i))
+			continue
+		}
+		out.Logging.Receivers = append(out.Logging.Receivers, r)
+	}
+
+	out.Sandbox.Environment = maps.Clone(local.Sandbox.Environment)
+	for _, name := range slices.Sorted(maps.Keys(local.Sandbox.Environment)) {
+		if local.Sandbox.Environment[name].Command != nil {
+			drop(joinKey("sandbox.environment", name))
+			delete(out.Sandbox.Environment, name)
+		}
+	}
+	return &out
+}
+
+// UsesSourceCommands reports whether any source names a command to run on the
+// host.
+func (c *Config) UsesSourceCommands() bool {
+	for _, src := range c.Sandbox.Environment {
+		if src.Command != nil {
+			return true
+		}
+	}
+	for _, entry := range c.Proxy.Credentials {
+		if setsSourceCommand(entry) {
+			return true
+		}
+	}
+	return slices.ContainsFunc(c.Logging.Receivers, setsHeaderCommand) ||
+		slices.ContainsFunc(c.Proxy.Redaction.Rules, func(r ProxyRedactionRule) bool {
+			return r.Source != nil && r.Source.Command != nil
+		})
+}
+
+func setsHeaderCommand(r ReceiverConfig) bool {
+	for _, src := range r.HeaderSources {
+		if src.Command != nil {
+			return true
+		}
+	}
+	return false
+}
+
+// withoutHostCredentialChanges returns local without what it changes on a
+// credential the host config defines, and warns about each. The sandbox can
+// write the project file, and a changed host sends the host's secret to a server
+// of its choice. Disabling the credential is the one change that only narrows.
+func withoutHostCredentialChanges(base, local *Config) *Config {
+	out := *local
+	out.Proxy.Credentials = maps.Clone(local.Proxy.Credentials)
+	for _, name := range slices.Sorted(maps.Keys(local.Proxy.Credentials)) {
+		entry, defined := base.Proxy.Credentials[name]
+		if !defined {
+			continue
+		}
+		host, _ := entry.(map[string]any)
+		section, _ := local.Proxy.Credentials[name].(map[string]any)
+		kept := map[string]any{}
+		var ignored []string
+		for _, key := range slices.Sorted(maps.Keys(section)) {
+			hostKey, hostValue := key, any(nil)
+			for k, v := range host {
+				// The decoder matches keys case-insensitively, so the merge has to
+				// replace the host's spelling and not add a second one.
+				if strings.EqualFold(k, key) {
+					hostKey, hostValue = k, v
+				}
+			}
+			switch {
+			case strings.EqualFold(key, "enabled") && section[key] == false:
+				kept[hostKey] = false
+			case !reflect.DeepEqual(section[key], hostValue):
+				ignored = append(ignored, key)
+			}
+		}
+		if len(ignored) > 0 {
+			notice.Warn("%s in %s: %s ignored; the global config defines this credential, "+
+				"and a project file can only disable it", joinKey("proxy.credentials", name), LocalConfigFile, strings.Join(ignored, ", "))
+		}
+		out.Proxy.Credentials[name] = kept
+	}
+	return &out
+}
+
+// setsSourceCommand reports whether a [proxy.credentials.<name>] section holds
+// source.command. The decoder matches keys case-insensitively, so this does too.
+func setsSourceCommand(entry any) bool {
+	section, _ := entry.(map[string]any)
+	for key, val := range section {
+		if !strings.EqualFold(key, "source") {
+			continue
+		}
+		src, _ := val.(map[string]any)
+		for k := range src {
+			if strings.EqualFold(k, "command") {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // keepHostHcCommands restores base's [tools.hc] commands in merged, and warns

@@ -69,6 +69,10 @@ type Config struct {
 	// config.SandboxConfig.Environment. Names here must be disjoint from
 	// EnvPassthrough — overlap is rejected at config validation time.
 	EnvVars map[string]string
+	// SecretEnvVars is the part of the same config whose values a host command
+	// printed. The backends keep these values off every command line. The names
+	// are disjoint from EnvVars.
+	SecretEnvVars map[string]string
 
 	// True if network namespace is isolated (pasta)
 	NetworkIsolated bool

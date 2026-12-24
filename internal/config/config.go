@@ -288,6 +288,8 @@ type ProxyRedactionSource struct {
 	File string `toml:"file"`
 	// EnvFileKey is a key to look up in project .env files.
 	EnvFileKey string `toml:"env_file_key"`
+	// Command is the argv of a host program that prints the secret.
+	Command []string `toml:"command"`
 }
 
 // ConfigVisibility defines how .devsandbox.toml is exposed to the sandbox.
@@ -882,8 +884,8 @@ func (c *Config) Validate() error {
 		if name == "" {
 			return fmt.Errorf("sandbox.environment: variable name cannot be empty")
 		}
-		if src.Value == "" && src.Env == "" && src.File == "" {
-			return fmt.Errorf("sandbox.environment[%q]: must set value, env, or file", name)
+		if src.IsZero() {
+			return fmt.Errorf("sandbox.environment[%q]: must set value, env, file, or command", name)
 		}
 		if _, dup := passthroughSet[name]; dup {
 			return fmt.Errorf("sandbox.environment[%q]: also listed in sandbox.env_passthrough; declare this variable in exactly one place", name)
@@ -1188,7 +1190,7 @@ func (c *Config) validateRedaction() error {
 
 		if hasSource {
 			src := rule.Source
-			if src.Value == "" && src.Env == "" && src.File == "" && src.EnvFileKey == "" {
+			if src.Value == "" && src.Env == "" && src.File == "" && src.EnvFileKey == "" && src.Command == nil {
 				return fmt.Errorf("proxy.redaction.rules[%d]: source must have at least one field set", i)
 			}
 		}
@@ -1215,7 +1217,7 @@ func (c *Config) validateLogging() error {
 				return fmt.Errorf("logging.receivers[%d].header_sources: header name cannot be empty", i)
 			}
 			if src.IsZero() {
-				return fmt.Errorf("logging.receivers[%d].header_sources[%q]: must set value, env, or file", i, name)
+				return fmt.Errorf("logging.receivers[%d].header_sources[%q]: must set value, env, file, or command", i, name)
 			}
 		}
 	}
@@ -1365,6 +1367,7 @@ port = 8080
 # #                         # token stays on the host.
 # # [proxy.credentials.github.source]
 # # env = "GH_RO_TOKEN"     # read the real token from this host env var
+# # command = ["fnox", "get", "GH_RO_TOKEN"]  # or run this host program at launch
 
 # Content redaction (requires proxy mode; MITM for anything beyond plain HTTP)
 # Scans outgoing request bodies, headers, and URLs for secrets.
@@ -1388,6 +1391,7 @@ port = 8080
 # # value = "literal-secret" # OR static value
 # # file = "~/.secrets/key"  # OR from file
 # # env_file_key = "DB_PASS" # OR from .env file key
+# # command = ["fnox", "get", "API_SECRET_KEY"]  # OR from this host program
 
 # Pattern-based rule: detects regex matches
 # [[proxy.redaction.rules]]
@@ -1424,7 +1428,8 @@ port = 8080
 # config_visibility = "hidden"
 
 # Set env vars inside the sandbox. Each key is a variable name; each
-# sub-table is a source (value / env / file, priority: value > env > file).
+# sub-table is a source (value / env / file, priority: value > env > file; or
+# command, which runs a host program at launch and cannot be combined).
 # On conflict with env_passthrough, explicit values win.
 # These sub-tables end the [sandbox] section: add plain [sandbox] keys above them.
 # [sandbox.environment.GH_TOKEN]
@@ -1435,6 +1440,9 @@ port = 8080
 #
 # [sandbox.environment.FROM_FILE]
 # file = "~/.config/devsandbox/token"
+#
+# [sandbox.environment.DB_PASSWORD]
+# command = ["fnox", "get", "DB_PASSWORD"]   # the sandbox can read this value
 
 # Custom mount rules - control how paths are mounted in the sandbox
 # Note: Home directory paths (~/.ssh, ~/.aws, etc.) are NOT mounted by default.
@@ -1589,6 +1597,7 @@ ignore_global_config = false
 # # env = "OTLP_AUTH_TOKEN"  # reads $OTLP_AUTH_TOKEN, e.g. "Bearer …"
 # # [logging.receivers.header_sources."X-API-Key"]
 # # file = "~/.config/devsandbox/otlp-key"  # reads file, trims whitespace
+# # command = ["fnox", "get", "OTLP_KEY"]     # or runs this host program at launch
 # batch_size = 100
 # flush_interval = "5s"
 

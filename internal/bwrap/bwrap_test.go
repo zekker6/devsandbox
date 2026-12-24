@@ -82,7 +82,7 @@ func TestInvocationsUnlimitedAreUnchanged(t *testing.T) {
 	wantArgs := []string{"--unshare-pid", "--bind", "/src", "/src", "--", "bash", "-lc", "echo hi"}
 
 	t.Run("run", func(t *testing.T) {
-		prog, args, err := runInvocation(cgroups.Limits{}, "/opt/bwrap", testBwrapArgs, testShellCmd)
+		prog, args, err := runInvocation(cgroups.Limits{}, "/opt/bwrap", testBwrapArgs, "", testShellCmd)
 		if err != nil {
 			t.Fatalf("runInvocation() error: %v", err)
 		}
@@ -145,7 +145,7 @@ func TestRunInvocationCarriesNoArgv0(t *testing.T) {
 		{name: "limited", limits: testLimits, wantProg: fakeSystemdRun, argv0: "systemd-run"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prog, args, err := runInvocation(tc.limits, "/opt/bwrap", testBwrapArgs, testShellCmd)
+			prog, args, err := runInvocation(tc.limits, "/opt/bwrap", testBwrapArgs, "", testShellCmd)
 			if err != nil {
 				t.Fatalf("runInvocation() error: %v", err)
 			}
@@ -163,7 +163,7 @@ func TestInvocationsLimitedCarryTheScopePrefix(t *testing.T) {
 	withFakeWrap(t)
 
 	t.Run("run wraps bwrap", func(t *testing.T) {
-		prog, args, err := runInvocation(testLimits, "/opt/bwrap", testBwrapArgs, testShellCmd)
+		prog, args, err := runInvocation(testLimits, "/opt/bwrap", testBwrapArgs, "", testShellCmd)
 		if err != nil {
 			t.Fatalf("runInvocation() error: %v", err)
 		}
@@ -212,7 +212,7 @@ func TestInvocationsPropagateWrapErrors(t *testing.T) {
 	withFailingWrap(t, wantErr)
 
 	t.Run("run", func(t *testing.T) {
-		prog, args, err := runInvocation(testLimits, "/opt/bwrap", testBwrapArgs, testShellCmd)
+		prog, args, err := runInvocation(testLimits, "/opt/bwrap", testBwrapArgs, "", testShellCmd)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("runInvocation() error = %v, want %v", err, wantErr)
 		}

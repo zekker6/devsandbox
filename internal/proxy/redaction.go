@@ -212,13 +212,14 @@ func (e *RedactionEngine) Scan(req *http.Request, body []byte) *RedactionResult 
 		bodyStr = string(body)
 	}
 
-	for _, cr := range e.compiledRules {
+	for i, cr := range e.compiledRules {
 		// Scan URL
 		if e.matchTarget(cr, urlStr) {
 			result.Matches = append(result.Matches, RedactionMatch{
 				RuleName: cr.name,
 				Location: "url",
 				Action:   cr.action,
+				rule:     i,
 			})
 		}
 
@@ -230,6 +231,7 @@ func (e *RedactionEngine) Scan(req *http.Request, body []byte) *RedactionResult 
 						RuleName: cr.name,
 						Location: fmt.Sprintf("header:%s", headerName),
 						Action:   cr.action,
+						rule:     i,
 					})
 					break // one match per header name is enough
 				}
@@ -242,6 +244,7 @@ func (e *RedactionEngine) Scan(req *http.Request, body []byte) *RedactionResult 
 				RuleName: cr.name,
 				Location: "body",
 				Action:   cr.action,
+				rule:     i,
 			})
 		}
 	}
@@ -261,12 +264,7 @@ func (e *RedactionEngine) Scan(req *http.Request, body []byte) *RedactionResult 
 	if result.Action == RedactionActionRedact || result.Action == RedactionActionBlock {
 		var redactIndices []int
 		for _, m := range result.Matches {
-			for i, cr := range e.compiledRules {
-				if cr.name == m.RuleName {
-					redactIndices = append(redactIndices, i)
-					break
-				}
-			}
+			redactIndices = append(redactIndices, m.rule)
 		}
 		result.URL = e.redactStringFiltered(urlStr, redactIndices)
 		result.Headers = e.redactHeadersFiltered(req.Header, redactIndices)

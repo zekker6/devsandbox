@@ -78,6 +78,16 @@ env = "TOKEN"
 	}
 }
 
+func TestCredentialSchema_SourceCommand(t *testing.T) {
+	cfg := "[proxy.credentials.github]\nenabled = true\n[proxy.credentials.github.source]\ncommand = %s\n"
+	if out := loadWarnings(t, strings.Replace(cfg, "%s", `["fnox", "get", "TOKEN"]`, 1)); strings.Contains(out, "unknown config key") {
+		t.Errorf("source.command reported as unknown: %q", out)
+	}
+	if _, err := load(t, strings.Replace(cfg, "%s", `"fnox get TOKEN"`, 1)); err == nil || !strings.Contains(err.Error(), "source.command") {
+		t.Errorf("err = %v, want a string command rejected by name", err)
+	}
+}
+
 func TestCredentialSchema_ReportsTypos(t *testing.T) {
 	cfg := `[proxy.credentials.github]
 enabled = true

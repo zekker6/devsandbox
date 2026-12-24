@@ -455,7 +455,7 @@ set rather than selecting on its own, so it combines with `--keep`, `--older-tha
 
 `prune` is also where devsandbox reclaims the state it keeps outside the sandboxes themselves. It
 sweeps every location it writes on the host - the egress markers, session records, herdr pane
-records and probe caches under `~/.local/state/devsandbox/`, the wrapper log, the sandbox trees a killed `--rm`
+records, probe caches and private bwrap argument files under `~/.local/state/devsandbox/`, the wrapper log, the sandbox trees a killed `--rm`
 teardown stranded, and the shared `$TMPDIR` directories under `~/.cache/devsandbox/tmp/` whose
 sandbox is gone - and then, for each sandbox that is left, the shared temp directory that sandbox
 still owns. Each location is reported with what it holds and how much it reclaimed; the locations

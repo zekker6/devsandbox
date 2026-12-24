@@ -1105,6 +1105,17 @@ func TestBuilder_AddEnvironment_EnvPassthrough(t *testing.T) {
 	}
 }
 
+func TestBuilder_AddEnvironment_KeepsSecretEnvVarsOutOfArgv(t *testing.T) {
+	b := NewBuilder(&Config{HomeDir: t.TempDir(), SecretEnvVars: map[string]string{"DB_PASSWORD": "s3cret"}})
+	b.AddEnvironment()
+	if slices.Contains(b.Build(), "DB_PASSWORD") || slices.Contains(b.Build(), "s3cret") {
+		t.Errorf("Build() carries the secret variable: %v", b.Build())
+	}
+	if want := []string{"--setenv", "DB_PASSWORD", "s3cret"}; !slices.Equal(b.SecretArgs(), want) {
+		t.Errorf("SecretArgs() = %v, want %v", b.SecretArgs(), want)
+	}
+}
+
 func TestBuilder_AddEnvironment_EnvVars(t *testing.T) {
 	t.Setenv("PASSTHROUGH_CONFLICT", "from-host")
 

@@ -809,7 +809,7 @@ func TestLocations_InternalErrorLogs(t *testing.T) {
 	}
 }
 
-// TestLocations_CatalogueIsComplete pins the catalogue to the thirteen locations
+// TestLocations_CatalogueIsComplete pins the catalogue to the fourteen locations
 // the discovery table enumerates, in order. It is the check a reviewer runs a
 // new host-owned state directory against: adding one without registering it
 // here leaves it growing unreported, and dropping one silently retires a
@@ -836,6 +836,7 @@ func TestLocations_CatalogueIsComplete(t *testing.T) {
 		{name: "orphaned shared temp"},
 		{name: "shared temp owners"},
 		{name: "probe caches"},
+		{name: "private bwrap arguments"},
 		{name: "run directories", perSandbox: true, reportedOnly: true},
 		{name: "session overlay dirs", perSandbox: true, reportedOnly: true},
 		{name: "live shared temp", perSandbox: true},

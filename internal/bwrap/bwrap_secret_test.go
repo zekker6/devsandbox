@@ -6,8 +6,13 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"devsandbox/internal/cgroups"
 )
 
 func TestResolveSecretArgsRM(t *testing.T) {
@@ -111,5 +116,92 @@ func TestSecretArgsPrologue_AbortsOnRemovalFailure(t *testing.T) {
 	}
 	if strings.Contains(string(out), "reached-bwrap") {
 		t.Error("prologue continued after removal failed")
+	}
+}
+
+// A launch without the proxy has no pasta wrapper, so runInvocation supplies the
+// shell that opens the private file. A stand-in for bwrap shows what it gets.
+func TestRunInvocation_HandsOverPrivateArgs(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	const secret = "s3cret\nsecond line"
+	file, err := writeSecretArgs([]string{"--setenv", "DB_PASSWORD", secret})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer removeSecretArgsFile(file)
+
+	fakeBwrap := filepath.Join(t.TempDir(), "bwrap")
+	if err := os.WriteFile(fakeBwrap, []byte("#!/bin/sh\nprintf '%s ' \"$@\"; echo; cat <&3\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prog, args, err := runInvocation(cgroups.Limits{}, fakeBwrap, []string{"--clearenv"}, file, []string{"/bin/sh", "-l"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(strings.Join(args, " "), "s3cret") {
+		t.Errorf("argv carries the private value: %q", args)
+	}
+	out, err := exec.Command(prog, args...).CombinedOutput()
+	if err != nil {
+		t.Fatalf("%v\n%s", err, out)
+	}
+	if want := "--clearenv --args 3 -- /bin/sh -l \n--setenv\x00DB_PASSWORD\x00" + secret + "\x00"; string(out) != want {
+		t.Errorf("bwrap got %q, want %q", out, want)
+	}
+	if _, err := os.Stat(file); !os.IsNotExist(err) {
+		t.Errorf("the private file is still there (stat: %v)", err)
+	}
+}
+
+func TestSweepSecretArgs(t *testing.T) {
+	t.Setenv("XDG_STATE_HOME", t.TempDir())
+	root := SecretArgsRoot("")
+	if n, err := SweepSecretArgs(root); n != 0 || err != nil {
+		t.Errorf("missing root: got %d, %v", n, err)
+	}
+
+	gone := exec.Command("/bin/sh", "-c", "exit 0")
+	if err := gone.Run(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(root, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	old := time.Now().Add(-secretArgsMaxAge - time.Hour)
+	self := strconv.Itoa(os.Getpid())
+	for name, modified := range map[string]time.Time{
+		strconv.Itoa(gone.Process.Pid) + "-dead": time.Now(),
+		self + "-old":                            old,
+		"args-old":                               old,
+		self + "-live":                           time.Now(),
+		"args-new":                               time.Now(),
+	} {
+		path := filepath.Join(root, name)
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chtimes(path, modified, modified); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// A launch sweeps before it writes its own file.
+	file, err := writeSecretArgs([]string{"x"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var left []string
+	for _, e := range entries {
+		left = append(left, e.Name())
+	}
+	want := []string{self + "-live", filepath.Base(file), "args-new"}
+	slices.Sort(left)
+	slices.Sort(want)
+	if !slices.Equal(left, want) {
+		t.Errorf("left = %v, want %v", left, want)
 	}
 }

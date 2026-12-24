@@ -27,6 +27,12 @@ func TestPresetRegistry_RegisterAndLookup(t *testing.T) {
 	}
 }
 
+// buildInjectors builds injectors with no directory marked sandbox-writable.
+func buildInjectors(t *testing.T, credentials map[string]any) ([]CredentialInjector, error) {
+	t.Helper()
+	return BuildCredentialInjectors(t.Context(), credentials, nil)
+}
+
 // newGenericInjectorForTest builds a GenericInjector with a host matcher
 // compiled through the same helper BuildCredentialInjectors uses, so the two
 // cannot drift. Test-internal helper.
@@ -209,7 +215,7 @@ func TestGenericInjector_Name(t *testing.T) {
 
 func TestBuildCredentialInjectors_NilAndEmpty(t *testing.T) {
 	t.Run("nil map returns nil slice and nil error", func(t *testing.T) {
-		injs, err := BuildCredentialInjectors(nil)
+		injs, err := buildInjectors(t, nil)
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -219,7 +225,7 @@ func TestBuildCredentialInjectors_NilAndEmpty(t *testing.T) {
 	})
 
 	t.Run("empty map returns nil slice and nil error", func(t *testing.T) {
-		injs, err := BuildCredentialInjectors(map[string]any{})
+		injs, err := buildInjectors(t, map[string]any{})
 		if err != nil {
 			t.Fatalf("unexpected error: %v", err)
 		}
@@ -231,7 +237,7 @@ func TestBuildCredentialInjectors_NilAndEmpty(t *testing.T) {
 
 func TestBuildCredentialInjectors_CustomAndCanonicalization(t *testing.T) {
 	t.Run("custom injector with static source builds and canonicalizes header", func(t *testing.T) {
-		injs, err := BuildCredentialInjectors(map[string]any{
+		injs, err := buildInjectors(t, map[string]any{
 			"my-api": map[string]any{
 				"enabled":      true,
 				"host":         "api.example.com",
@@ -258,7 +264,7 @@ func TestBuildCredentialInjectors_CustomAndCanonicalization(t *testing.T) {
 	})
 
 	t.Run("authorization header is canonicalized at load time", func(t *testing.T) {
-		injs, err := BuildCredentialInjectors(map[string]any{
+		injs, err := buildInjectors(t, map[string]any{
 			"basic-bearer": map[string]any{
 				"enabled":      true,
 				"host":         "api.example.com",
@@ -281,7 +287,7 @@ func TestBuildCredentialInjectors_CustomAndCanonicalization(t *testing.T) {
 	})
 
 	t.Run("missing value_format defaults to {token}", func(t *testing.T) {
-		injs, err := BuildCredentialInjectors(map[string]any{
+		injs, err := buildInjectors(t, map[string]any{
 			"raw": map[string]any{
 				"enabled": true,
 				"host":    "api.example.com",
@@ -357,7 +363,7 @@ func TestBuildCredentialInjectors_ValidationErrors(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, err := BuildCredentialInjectors(tc.cfg)
+			_, err := buildInjectors(t, tc.cfg)
 			if err == nil {
 				t.Fatalf("expected error, got nil")
 			}
@@ -375,7 +381,7 @@ func TestBuildCredentialInjectors_PresetSelfReference(t *testing.T) {
 	// no-op when inferred; an explicit unknown preset is an error. Here
 	// the section name "self-ref-test" has no preset and the user did
 	// not set `preset`, so the inferred path is taken (no preset).
-	injs, err := BuildCredentialInjectors(map[string]any{
+	injs, err := buildInjectors(t, map[string]any{
 		"self-ref-test": map[string]any{
 			"enabled":      true,
 			"host":         "api.example.com",
@@ -395,7 +401,7 @@ func TestBuildCredentialInjectors_PresetSelfReference(t *testing.T) {
 func TestBuildCredentialInjectors_EmptySourceDisables(t *testing.T) {
 	t.Setenv("DEVSANDBOX_TEST_UNSET", "")
 
-	injs, err := BuildCredentialInjectors(map[string]any{
+	injs, err := buildInjectors(t, map[string]any{
 		"unset-env": map[string]any{
 			"enabled":      true,
 			"host":         "api.example.com",
@@ -414,7 +420,7 @@ func TestBuildCredentialInjectors_EmptySourceDisables(t *testing.T) {
 
 func TestBuildCredentialInjectors_SpecificityOrder(t *testing.T) {
 	t.Run("exact wins over glob", func(t *testing.T) {
-		injs, err := BuildCredentialInjectors(map[string]any{
+		injs, err := buildInjectors(t, map[string]any{
 			"wide": map[string]any{
 				"enabled":      true,
 				"host":         "*.github.com",
@@ -447,7 +453,7 @@ func TestBuildCredentialInjectors_SpecificityOrder(t *testing.T) {
 	t.Run("equal-specificity tiebreak by name ascending", func(t *testing.T) {
 		// Two distinct exact hosts of equal "specificity" (both 1000).
 		// Tie should be broken by name ascending: "alpha" before "beta".
-		injs, err := BuildCredentialInjectors(map[string]any{
+		injs, err := buildInjectors(t, map[string]any{
 			"beta": map[string]any{
 				"enabled":      true,
 				"host":         "two.example.com",
@@ -476,7 +482,7 @@ func TestBuildCredentialInjectors_SpecificityOrder(t *testing.T) {
 }
 
 func TestBuildCredentialInjectors_DisabledExcluded(t *testing.T) {
-	injs, err := BuildCredentialInjectors(map[string]any{
+	injs, err := buildInjectors(t, map[string]any{
 		"off": map[string]any{
 			"enabled": false,
 			"host":    "api.example.com",
@@ -510,7 +516,7 @@ func TestGitHubPreset_Compat(t *testing.T) {
 			t.Setenv("GITHUB_TOKEN", c.githubToken)
 			t.Setenv("GH_TOKEN", c.ghToken)
 			cfg := map[string]any{"github": map[string]any{"enabled": true}}
-			injs, err := BuildCredentialInjectors(cfg)
+			injs, err := buildInjectors(t, cfg)
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -551,7 +557,7 @@ func TestGitHubPreset_OverwriteWithCustomSource(t *testing.T) {
 			"source":    map[string]any{"env": "GH_RO_TOKEN"},
 		},
 	}
-	injs, err := BuildCredentialInjectors(cfg)
+	injs, err := buildInjectors(t, cfg)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -577,7 +583,7 @@ func TestGitHubPreset_UserHostOverride(t *testing.T) {
 			"host":    "example.com",
 		},
 	}
-	injs, err := BuildCredentialInjectors(cfg)
+	injs, err := buildInjectors(t, cfg)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -603,7 +609,7 @@ func TestBuildCredentialInjectors_SourceFileReadError(t *testing.T) {
 			"source":  map[string]any{"file": "/no/such/devsandbox-test-file"},
 		},
 	}
-	injs, err := BuildCredentialInjectors(cfg)
+	injs, err := buildInjectors(t, cfg)
 	if err == nil {
 		t.Fatalf("expected error from unreadable source file, got injectors=%v", injs)
 	}
@@ -624,7 +630,7 @@ func TestGitHubPreset_ExplicitSelfReference(t *testing.T) {
 			"preset":  "github", // explicit, matches section name — should be a no-op
 		},
 	}
-	injs, err := BuildCredentialInjectors(cfg)
+	injs, err := buildInjectors(t, cfg)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
