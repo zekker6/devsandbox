@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"maps"
 	"slices"
+	"strings"
 
 	"devsandbox/internal/notice"
 	"devsandbox/internal/source"
@@ -343,7 +344,13 @@ func keepHostHcCommands(base, local, merged *Config) {
 		m, _ := c.Tools[tool].(map[string]any)
 		return m
 	}
-	if _, set := section(local)[key]; !set {
+	// DecodeSection matches keys in any case, so `Commands` sets it too.
+	isKey := func(k string, _ any) bool { return strings.EqualFold(k, key) }
+	set := false
+	for k, v := range section(local) {
+		set = set || isKey(k, v)
+	}
+	if !set {
 		return
 	}
 	notice.Warn("tools.hc.commands in %s is ignored; it is a host-level setting, "+
@@ -351,10 +358,11 @@ func keepHostHcCommands(base, local, merged *Config) {
 
 	// mergeToolsConfig may have handed back local's own map; do not write it.
 	out := maps.Clone(section(merged))
-	if hostValue, ok := section(base)[key]; ok {
-		out[key] = hostValue
-	} else {
-		delete(out, key)
+	maps.DeleteFunc(out, isKey)
+	for k, v := range section(base) {
+		if isKey(k, v) {
+			out[k] = v
+		}
 	}
 	merged.Tools = maps.Clone(merged.Tools)
 	merged.Tools[tool] = out

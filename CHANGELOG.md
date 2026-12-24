@@ -4,6 +4,10 @@ All notable changes to this project will be documented in this file.
 
 ## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.25.0...HEAD)
 
+### Fixed
+
+- A project `.devsandbox.toml` could set the `[tools.hc] commands` list by spelling the key in a different case, such as `Commands`. Sandboxed code can write that file, so after you approved it, the sandbox could start those commands on the host. devsandbox now ignores the key in any case and warns you. See [herdr-core (hc) Terminal Runtime](docs/tools.md#herdr-core-hc-terminal-runtime).
+
 ## [v0.25.0](https://github.com/zekker6/devsandbox/releases/tag/v0.25.0) - 2026-12-21
 
 ### Breaking Changes
