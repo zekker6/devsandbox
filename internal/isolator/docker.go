@@ -407,14 +407,14 @@ func (d *DockerIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 	}
 
 	containerReady := func() {}
-	var locks containerLocks
+	var locks sandbox.ContainerLocks
 	if d.config.KeepContainer {
 		var err error
-		if locks, err = containerLocksFor(sandboxCfg.HomeDir, d.containerName(sandboxCfg.ProjectDir)); err != nil {
+		if locks, err = sandbox.ContainerLocksFor(sandboxCfg.HomeDir, d.containerName(sandboxCfg.ProjectDir)); err != nil {
 			return err
 		}
 		stopGate := cfg.StartupTimer.Phase("container_lock")
-		gate, err := locks.acquireGate(ctx)
+		gate, err := locks.AcquireGate(ctx)
 		stopGate()
 		if err != nil {
 			return err
@@ -431,7 +431,7 @@ func (d *DockerIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 		return err
 	}
 	if d.config.KeepContainer {
-		session, err := locks.registerSession()
+		session, err := locks.RegisterSession()
 		if err != nil {
 			return err
 		}
@@ -2425,31 +2425,16 @@ func (d *DockerIsolator) replaceContainer(ctx context.Context, homeDir, name str
 	return err
 }
 
-// containerInUse reports whether a session uses the container. The engine's list
-// of running execs covers what the session lock cannot see: a session of an older
-// devsandbox, and a `docker exec` the user started.
+// containerInUse reports whether a session uses the container.
 func (d *DockerIsolator) containerInUse(ctx context.Context, homeDir, name string) (bool, error) {
-	locks, err := containerLocksFor(homeDir, name)
+	locks, err := sandbox.ContainerLocksFor(homeDir, name)
 	if err != nil {
 		return false, err
 	}
-	registered, err := locks.sessionRegistered()
-	if registered || err != nil {
-		return registered, err
-	}
 	// Output, not CombinedOutput: the CLI prints warnings to stderr on success.
-	out, err := d.runEngine(ctx, (*exec.Cmd).Output, "inspect", "--format", "{{len .ExecIDs}}", name)
-	if err != nil {
-		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
-			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
-		}
-		return false, fmt.Errorf("check container %s for active sessions: %w", name, err)
-	}
-	count, err := strconv.Atoi(strings.TrimSpace(string(out)))
-	if err != nil {
-		return false, fmt.Errorf("check container %s for active sessions: %w", name, err)
-	}
-	return count > 0, nil
+	return locks.InUse(func(args ...string) ([]byte, error) {
+		return d.runEngine(ctx, (*exec.Cmd).Output, args...)
+	})
 }
 
 // containerInUseError names the settings that differ between launches on their

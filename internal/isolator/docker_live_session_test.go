@@ -44,11 +44,11 @@ func TestBuildDocker_KeepContainer_ConfigChanged(t *testing.T) {
 				if tc.registered == "other" {
 					project = t.TempDir()
 				}
-				locks, err := containerLocksFor(cfg.HomeDir, sandbox.DockerContainerName(project))
+				locks, err := sandbox.ContainerLocksFor(cfg.HomeDir, sandbox.DockerContainerName(project))
 				if err != nil {
 					t.Fatal(err)
 				}
-				session, err := locks.registerSession()
+				session, err := locks.RegisterSession()
 				if err != nil {
 					t.Fatal(err)
 				}

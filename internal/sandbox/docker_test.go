@@ -82,7 +82,7 @@ func TestRemoveSandboxByType_Bwrap(t *testing.T) {
 	}
 
 	// Should not panic, just fail gracefully
-	err := RemoveSandboxByType(m, false)
+	err := RemoveSandboxByType(m, false, nil)
 	// Error is expected since path doesn't exist, but should not panic
 	_ = err
 }
@@ -109,7 +109,7 @@ func TestRemoveSandboxByType_Krun(t *testing.T) {
 	}
 
 	// No skipIfNoDocker: krun removal must not touch docker at all.
-	if err := RemoveSandboxByType(m, false); err != nil {
+	if err := RemoveSandboxByType(m, false, nil); err != nil {
 		t.Fatalf("RemoveSandboxByType(krun) failed: %v", err)
 	}
 	if _, err := os.Stat(sandboxRoot); !os.IsNotExist(err) {
@@ -127,19 +127,9 @@ func TestRemoveSandboxByType_Docker(t *testing.T) {
 	}
 
 	// Should not panic or error — "No such container" is tolerated during cleanup
-	err := RemoveSandboxByType(m, false)
+	err := RemoveSandboxByType(m, false, nil)
 	if err != nil {
 		t.Errorf("RemoveSandboxByType() should tolerate non-existent docker container: %v", err)
-	}
-}
-
-func TestRemoveContainerVolumes_NonExistent(t *testing.T) {
-	skipIfNoDocker(t)
-
-	// Should handle non-existent container gracefully (no volumes to remove)
-	err := removeContainerVolumes("nonexistent-container-xyz")
-	if err != nil {
-		t.Errorf("removeContainerVolumes() should handle non-existent container gracefully: %v", err)
 	}
 }
 
@@ -227,7 +217,7 @@ func TestRemoveSandboxByType_DockerWithFilesystemPath(t *testing.T) {
 
 	// Should NOT fail — the Docker container doesn't exist but the disk
 	// directory should still be cleaned up.
-	if err := RemoveSandboxByType(m, false); err != nil {
+	if err := RemoveSandboxByType(m, false, nil); err != nil {
 		t.Errorf("RemoveSandboxByType() should succeed cleaning up disk dir even when container is gone: %v", err)
 	}
 
@@ -256,7 +246,7 @@ func TestRemoveSandboxByType_DockerWithUnknownProjectDir(t *testing.T) {
 	}
 
 	// Should clean up disk dir without trying Docker container removal
-	err := RemoveSandboxByType(m, false)
+	err := RemoveSandboxByType(m, false, nil)
 	if err != nil {
 		t.Errorf("RemoveSandboxByType() should clean up disk dir for unknown project: %v", err)
 	}
@@ -309,7 +299,7 @@ func TestRemoveSandboxByType_RemovesSharedTmp(t *testing.T) {
 				SandboxRoot: root,
 			}
 
-			if err := RemoveSandboxByType(m, false); err != nil {
+			if err := RemoveSandboxByType(m, false, nil); err != nil {
 				t.Fatalf("RemoveSandboxByType failed: %v", err)
 			}
 			if _, err := os.Stat(root); !os.IsNotExist(err) {

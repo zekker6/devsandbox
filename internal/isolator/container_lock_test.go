@@ -159,11 +159,11 @@ func TestRun_KeepContainer_ConcurrentLaunches(t *testing.T) {
 				t.Errorf("a launch removed the container:\n%s", calls)
 			}
 			// The session is over, so nothing may keep the container reserved.
-			locks, err := containerLocksFor(cfg.HomeDir, sandbox.DockerContainerName(cfg.ProjectDir))
+			locks, err := sandbox.ContainerLocksFor(cfg.HomeDir, sandbox.DockerContainerName(cfg.ProjectDir))
 			if err != nil {
 				t.Fatal(err)
 			}
-			if inUse, err := locks.sessionRegistered(); inUse || err != nil {
+			if inUse, err := locks.SessionRegistered(); inUse || err != nil {
 				t.Errorf("container still registered after both launches ended: %t, %v", inUse, err)
 			}
 		})
@@ -171,11 +171,11 @@ func TestRun_KeepContainer_ConcurrentLaunches(t *testing.T) {
 }
 
 func TestAcquireGate_StopsWaitingWhenCanceled(t *testing.T) {
-	locks, err := containerLocksFor(t.TempDir(), "devsandbox-test")
+	locks, err := sandbox.ContainerLocksFor(t.TempDir(), "devsandbox-test")
 	if err != nil {
 		t.Fatal(err)
 	}
-	held, err := locks.acquireGate(context.Background())
+	held, err := locks.AcquireGate(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -183,7 +183,7 @@ func TestAcquireGate_StopsWaitingWhenCanceled(t *testing.T) {
 
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
-	if _, err := locks.acquireGate(ctx); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := locks.AcquireGate(ctx); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("error = %v, want the end of the context", err)
 	}
 }

@@ -447,9 +447,10 @@ devsandbox sandboxes prune --all --volumes
 devsandbox sandboxes prune --dry-run
 ```
 
-A sandbox with a live session is left out of the candidate set. Liveness is sampled when the list is
-built, though, so a session started *during* the confirmation prompt is not seen - answer the prompt
-before launching into the same project, or use `--dry-run` first. `--orphaned` narrows the candidate
+A sandbox with a live session is left out of the candidate set. Each sandbox is checked again when it is
+removed, so one that a session started to use *during* the confirmation prompt is kept and reported as
+skipped. For a kept Docker container, a `docker exec` that you started yourself counts as a session too.
+`--orphaned` narrows the candidate
 set rather than selecting on its own, so it combines with `--keep`, `--older-than` and `--all`; bare
 `prune` already removes only orphaned sandboxes.
 
@@ -996,14 +997,15 @@ place, whether it was the primary session or a concurrent one.
 # List all sandboxes including Docker container state
 devsandbox sandboxes list
 
-# Prune stopped Docker containers
+# Remove the containers of deleted projects
 devsandbox sandboxes prune
 
 # Force remove specific container
 docker rm -f devsandbox-myproject-abc123
 ```
 
-The `sandboxes list` command shows container state (running/stopped/exited) in the STATUS column.
+The `sandboxes list` command shows container state (running/stopped/exited) in the STATUS column, and `active` while a
+session uses the container.
 
 ### How Docker Backend Works
 

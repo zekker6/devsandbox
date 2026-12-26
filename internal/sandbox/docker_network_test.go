@@ -23,13 +23,19 @@ func fakeDocker(t *testing.T) (calls func() []string) {
 	t.Setenv("PATH", dir)
 	t.Setenv("TEST_STATE", dir)
 	script := `#!/bin/sh
-printf '%s\n' "$1" >> "$TEST_STATE/calls"
+case "$1" in volume) echo "volume:$3" ;; *) echo "$1" ;; esac >> "$TEST_STATE/calls"
 case "$1" in
   inspect)
     if [ -e "$TEST_STATE/removed" ]; then echo 'error: no such object' >&2; exit 1; fi
-    echo devsandbox-net-test ;;
+    case "$3" in
+      *ExecIDs*)
+        [ "$TEST_EXECS" != error ] || { echo 'dial tcp: lookup docker: no such host' >&2; exit 1; }
+        echo "${TEST_EXECS:-0}" ;;
+      *Mounts*) echo devsandbox-cache-test; echo unrelated ;;
+      *) echo devsandbox-net-test ;;
+    esac ;;
   rm) : > "$TEST_STATE/removed" ;;
-  network) [ -e "$TEST_STATE/removed" ] || { echo 'has active endpoints' >&2; exit 1; } ;;
+  network|volume) [ -e "$TEST_STATE/removed" ] || { echo 'has active endpoints' >&2; exit 1; } ;;
 esac
 `
 	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0o755); err != nil {
@@ -37,7 +43,7 @@ esac
 	}
 	return func() []string {
 		data, err := os.ReadFile(filepath.Join(dir, "calls"))
-		if err != nil {
+		if err != nil && !os.IsNotExist(err) {
 			t.Fatal(err)
 		}
 		return strings.Fields(string(data))

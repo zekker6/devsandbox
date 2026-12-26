@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"os"
@@ -137,34 +138,51 @@ func RemoveDockerVolume(volumeName string) error {
 	return nil
 }
 
+const (
+	dockerRemoveTimeout = 5 * time.Minute
+	dockerProbeTimeout  = 30 * time.Second
+)
+
 // RemoveDockerContainer stops and removes a Docker container,
-// along with its project network and optionally volumes.
+// along with its project network and optionally volumes. It returns an error
+// wrapping ErrSandboxBusy, and removes nothing, while a session uses the container.
 func RemoveDockerContainer(containerName string, removeVolumes bool) error {
-	// The label is gone with the container, but Docker refuses to remove the
-	// network while the container is attached.
-	network, err := containerNetwork(context.Background(), "docker", containerName)
+	ctx, cancel := context.WithTimeout(context.Background(), dockerRemoveTimeout)
+	defer cancel()
+	gate, err := reserveIdleContainer(ctx, containerName)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = gate.Release() }()
+
+	// Only the container knows its network and volumes, but Docker refuses to
+	// remove them while it exists.
+	network, err := containerNetwork(ctx, "docker", containerName)
 	if err != nil {
 		notice.Warn("project network not removed: %v", err)
 	}
-
-	// Remove volumes BEFORE container removal (need container to exist for inspect)
+	var volumes []string
 	if removeVolumes {
-		if err := removeContainerVolumes(containerName); err != nil {
-			notice.Warn("failed to remove volumes for %s: %v", containerName, err)
-		}
+		volumes = GetContainerVolumes(containerName)
 	}
 
 	// Stop if running
-	stopCmd := exec.Command("docker", "stop", containerName)
+	stopCmd := exec.CommandContext(ctx, "docker", "stop", containerName)
 	_ = stopCmd.Run() // Ignore error if already stopped
 
 	// Remove container
-	rmCmd := exec.Command("docker", "rm", containerName)
+	rmCmd := exec.CommandContext(ctx, "docker", "rm", containerName)
 	output, err := rmCmd.CombinedOutput()
+	if ctx.Err() != nil {
+		return fmt.Errorf("failed to remove container %s: docker did not answer within %s", containerName, dockerRemoveTimeout)
+	}
 	if err != nil {
 		return fmt.Errorf("failed to remove container %s: %s", containerName, string(output))
 	}
 
+	if err := removeProjectVolumes(volumes); err != nil {
+		notice.Warn("failed to remove volumes for %s: %v", containerName, err)
+	}
 	if network != "" {
 		if err := RemoveDockerNetwork("docker", network, containerName); err != nil {
 			notice.Warn("%v", err)
@@ -173,14 +191,30 @@ func RemoveDockerContainer(containerName string, removeVolumes bool) error {
 	return nil
 }
 
-// removeContainerVolumes inspects a container's mounts and removes
-// devsandbox-prefixed volumes (including per-project cache volumes).
-func removeContainerVolumes(containerName string) error {
-	volumes := GetContainerVolumes(containerName)
-	if len(volumes) == 0 {
-		return nil
+// SessionActive reports whether a session uses the sandbox. A Docker entry of
+// ListDockerSandboxes names a container instead of a directory, so it is checked
+// through the container's locks and running execs.
+func SessionActive(m *Metadata) (bool, error) {
+	if m.Isolation != IsolationDocker || filepath.IsAbs(m.SandboxRoot) {
+		return IsSessionActive(m.SandboxRoot), nil
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), dockerProbeTimeout)
+	defer cancel()
+	gate, err := reserveIdleContainer(ctx, m.SandboxRoot)
+	switch {
+	case errors.Is(err, ErrSandboxBusy):
+		return true, nil
+	case isContainerNotFound(err):
+		return false, nil
+	case err != nil:
+		return false, err
+	}
+	return false, gate.Release()
+}
 
+// removeProjectVolumes removes the devsandbox-prefixed volumes in the list
+// (including per-project cache volumes).
+func removeProjectVolumes(volumes []string) error {
 	var errs []string
 	for _, vol := range volumes {
 		if !strings.HasPrefix(vol, DockerVolumePrefix) {
@@ -335,44 +369,46 @@ func parseDockerSize(s string) int64 {
 
 // RemoveSandboxByType removes a sandbox based on its isolation type.
 // When removeVolumes is true, Docker sandbox volumes are also removed.
-func RemoveSandboxByType(m *Metadata, removeVolumes bool) error {
-	if m.Isolation == IsolationDocker {
-		containerName := m.SandboxRoot
-		var diskDir string
-
-		// When discovered via disk listing (ListSandboxes), SandboxRoot is a
-		// filesystem path. For Docker-listed sandboxes, it is the container name.
-		if filepath.IsAbs(containerName) {
-			diskDir = containerName
-			if m.ProjectDir != "" && m.ProjectDir != "(unknown)" {
-				containerName = DockerContainerName(m.ProjectDir)
-			} else {
-				// Cannot determine container name; just clean up disk.
-				return RemoveSandboxRoot(diskDir)
-			}
-		}
-
-		// Try to remove the Docker container. Tolerate "No such container"
-		// errors — the container may have been removed already.
-		err := RemoveDockerContainer(containerName, removeVolumes)
-		if err != nil && !isContainerNotFound(err) {
-			if diskDir == "" {
-				return err
-			}
-			// Log but don't fail — still clean up the disk directory.
-			notice.Warn("failed to remove docker container %s: %v", containerName, err)
-		}
-
-		// Clean up on-disk metadata directory if present.
-		if diskDir != "" {
-			return RemoveSandboxRoot(diskDir)
+//
+// beforeRemove, when non-nil, runs before the sandbox directory goes, while no
+// session can start in it; an error from it keeps the directory. A sandbox that a
+// session uses is kept, and the error wraps ErrSandboxBusy.
+func RemoveSandboxByType(m *Metadata, removeVolumes bool, beforeRemove func() error) error {
+	if m.Isolation != IsolationDocker {
+		return removeIdleSandboxRoot(m.SandboxRoot, beforeRemove)
+	}
+	// When discovered via disk listing (ListSandboxes), SandboxRoot is a
+	// filesystem path. For Docker-listed sandboxes, it is the container name.
+	if !filepath.IsAbs(m.SandboxRoot) {
+		// The container may have been removed already.
+		if err := RemoveDockerContainer(m.SandboxRoot, removeVolumes); err != nil && !isContainerNotFound(err) {
+			return err
 		}
 		return nil
 	}
-	return RemoveSandboxRoot(m.SandboxRoot)
+
+	// Without a project directory the container name is unknown; just clean up disk.
+	if m.ProjectDir != "" && m.ProjectDir != "(unknown)" {
+		// Checked before the container goes. The container is removed outside the
+		// directory's lock, because a launch waits for that lock only for
+		// TeardownGracePeriod.
+		if IsSessionActive(m.SandboxRoot) {
+			return fmt.Errorf("%w: %s", ErrSandboxBusy, m.SandboxRoot)
+		}
+		containerName := DockerContainerName(m.ProjectDir)
+		err := RemoveDockerContainer(containerName, removeVolumes)
+		if errors.Is(err, ErrSandboxBusy) {
+			return err
+		}
+		if err != nil && !isContainerNotFound(err) {
+			// Log but don't fail — still clean up the disk directory.
+			notice.Warn("failed to remove docker container %s: %v", containerName, err)
+		}
+	}
+	return removeIdleSandboxRoot(m.SandboxRoot, beforeRemove)
 }
 
 // isContainerNotFound checks whether the error indicates a missing Docker container.
 func isContainerNotFound(err error) bool {
-	return err != nil && strings.Contains(err.Error(), "No such container")
+	return err != nil && isNoSuchObject(err.Error())
 }

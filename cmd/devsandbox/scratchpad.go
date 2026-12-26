@@ -335,29 +335,32 @@ Refuses to remove scratchpads with an active session.`,
 			for _, t := range targets {
 				sandboxRoot := filepath.Join(sandboxBase, t.SandboxName)
 
-				// Refuse if the session is active.
-				if t.HasState && sandbox.IsSessionActive(sandboxRoot) {
+				// Refuse if the session is active. HasState is from before the
+				// confirmation, and a launch can have created the state since.
+				if sandbox.IsSessionActive(sandboxRoot) {
 					notice.Info("Skipping %q: active session", t.Name)
 					skipped++
 					continue
 				}
 
 				// Remove sandbox state unless --keep-state.
-				if !keepState && t.HasState {
-					m, loadErr := sandbox.LoadMetadata(sandboxRoot)
-					if loadErr != nil {
+				if !keepState {
+					m, rmErr := sandbox.LoadMetadata(sandboxRoot)
+					if rmErr != nil {
 						// Fall back to plain directory removal if metadata is missing.
-						if rmErr := sandbox.RemoveSandboxRoot(sandboxRoot); rmErr != nil {
-							notice.Error("Failed to remove sandbox state for %q: %v", t.Name, rmErr)
-							failed++
-							continue
-						}
+						rmErr = sandbox.RemoveSandboxRoot(sandboxRoot)
 					} else {
-						if rmErr := sandbox.RemoveSandboxByType(m, true); rmErr != nil {
-							notice.Error("Failed to remove sandbox state for %q: %v", t.Name, rmErr)
-							failed++
-							continue
-						}
+						rmErr = sandbox.RemoveSandboxByType(m, true, nil)
+					}
+					if errors.Is(rmErr, sandbox.ErrSandboxBusy) {
+						notice.Info("Skipping %q: active session", t.Name)
+						skipped++
+						continue
+					}
+					if rmErr != nil {
+						notice.Error("Failed to remove sandbox state for %q: %v", t.Name, rmErr)
+						failed++
+						continue
 					}
 				}
 

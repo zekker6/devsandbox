@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -73,10 +74,7 @@ func newListCmd() *cobra.Command {
 				return nil
 			}
 
-			// Check active status for each sandbox
-			for _, s := range sandboxes {
-				s.Active = sandbox.IsSessionActive(s.SandboxRoot)
-			}
+			markActive(sandboxes)
 
 			// Calculate sizes (default: on)
 			if !noSize {
@@ -253,10 +251,7 @@ behind the confirmation prompt, which gates removing sandboxes only. --keep and
 				return nil
 			}
 
-			// Check active status for each sandbox
-			for _, s := range sandboxes {
-				s.Active = sandbox.IsSessionActive(s.SandboxRoot)
-			}
+			markActive(sandboxes)
 
 			opts := sandbox.PruneOptions{
 				All:       all,
@@ -354,30 +349,41 @@ behind the confirmation prompt, which gates removing sandboxes only. --keep and
 
 			// Remove sandboxes (handles both bwrap and docker)
 			reclaimSkip = toPrune
-			var removed, failed int
+			var removed, failed, skipped int
 			var worktreesRemoved bool
 			wtMgr := worktree.NewManager()
 			for _, s := range toPrune {
 				var cleanupErr error
-				for _, sess := range session.FilterForSandbox(sessionSnapshot, s.SandboxRoot) {
-					if sess.Worktree != nil && sess.Worktree.RepoRoot != "" && sess.Worktree.Path != "" {
-						if err := wtMgr.Remove(cmd.Context(), sess.Worktree.RepoRoot, sess.Worktree.Path); err != nil {
-							cleanupErr = errors.Join(cleanupErr, fmt.Errorf("worktree cleanup for %s: %w", sess.Name, err))
-						} else {
-							worktreesRemoved = true
+				// Under the sandbox's lock, because a session that started after
+				// the selection can be working in the worktree. The time limit is
+				// what a waiting launch allows.
+				removeWorktrees := func() error {
+					ctx, cancel := context.WithTimeout(cmd.Context(), sandbox.TeardownGracePeriod)
+					defer cancel()
+					for _, sess := range session.FilterForSandbox(sessionSnapshot, s.SandboxRoot) {
+						if sess.Worktree != nil && sess.Worktree.RepoRoot != "" && sess.Worktree.Path != "" {
+							if err := wtMgr.Remove(ctx, sess.Worktree.RepoRoot, sess.Worktree.Path); err != nil {
+								cleanupErr = errors.Join(cleanupErr, fmt.Errorf("worktree cleanup for %s: %w", sess.Name, err))
+							} else {
+								worktreesRemoved = true
+							}
 						}
 					}
+					return cleanupErr
 				}
-				if cleanupErr != nil {
+				err := sandbox.RemoveSandboxByType(s, volumes, removeWorktrees)
+				switch {
+				case cleanupErr != nil:
 					notice.Error("Keeping %s: %v", s.Name, cleanupErr)
 					retErr = errors.Join(retErr, cleanupErr)
 					failed++
-					continue
-				}
-				if err := sandbox.RemoveSandboxByType(s, volumes); err != nil {
+				case errors.Is(err, sandbox.ErrSandboxBusy):
+					notice.Info("Skipping %s: active session", s.Name)
+					skipped++
+				case err != nil:
 					notice.Error("Failed to remove %s: %v", s.Name, err)
 					failed++
-				} else {
+				default:
 					removed++
 				}
 			}
@@ -393,6 +399,9 @@ behind the confirmation prompt, which gates removing sandboxes only. --keep and
 			}
 
 			fmt.Printf("Removed %d sandbox(es)", removed)
+			if skipped > 0 {
+				fmt.Printf(", %d skipped", skipped)
+			}
 			if failed > 0 {
 				fmt.Printf(", %d failed", failed)
 			}
@@ -411,6 +420,18 @@ behind the confirmation prompt, which gates removing sandboxes only. --keep and
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "Skip confirmation prompt")
 
 	return cmd
+}
+
+// markActive records which sandboxes a session uses. One that cannot be checked
+// is reported and stays inactive: a removal checks again and refuses.
+func markActive(sandboxes []*sandbox.Metadata) {
+	for _, s := range sandboxes {
+		active, err := sandbox.SessionActive(s)
+		if err != nil {
+			notice.Warn("cannot tell whether %s is in use: %v", s.Name, err)
+		}
+		s.Active = active
+	}
 }
 
 // configuredSandboxBase returns the base directory sandboxes live under,

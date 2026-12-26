@@ -93,13 +93,13 @@ func TestRun_KeepContainer_StalledEngineReleasesGate(t *testing.T) {
 			if calls[len(calls)-1] != tc.stall {
 				t.Errorf("launch used the engine after the stalled command: %q", calls)
 			}
-			locks, err := containerLocksFor(runCfg.SandboxCfg.HomeDir, d.containerName(runCfg.SandboxCfg.ProjectDir))
+			locks, err := sandbox.ContainerLocksFor(runCfg.SandboxCfg.HomeDir, d.containerName(runCfg.SandboxCfg.ProjectDir))
 			if err != nil {
 				t.Fatal(err)
 			}
 			ctx, cancel := context.WithTimeout(context.Background(), time.Second)
 			defer cancel()
-			gate, err := locks.acquireGate(ctx)
+			gate, err := locks.AcquireGate(ctx)
 			if err != nil {
 				t.Fatalf("gate still held after the launch ended: %v", err)
 			}

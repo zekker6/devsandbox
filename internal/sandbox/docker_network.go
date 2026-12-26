@@ -132,7 +132,9 @@ func containerNetwork(ctx context.Context, engine, container string) (string, er
 	return "", fmt.Errorf("read the network of container %s: %w: %s", container, err, msg)
 }
 
-// isNoSuchObject ignores case because Docker changed it between versions.
+// isNoSuchObject ignores case because Docker changed it between versions. It
+// names the object, because "no such host" says nothing about a container.
 func isNoSuchObject(msg string) bool {
-	return strings.Contains(strings.ToLower(msg), "no such")
+	msg = strings.ToLower(msg)
+	return strings.Contains(msg, "no such object") || strings.Contains(msg, "no such container") || strings.Contains(msg, "no such network")
 }
