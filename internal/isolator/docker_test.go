@@ -24,6 +24,17 @@ var (
 	dockerBuildSkip      string
 )
 
+// testSandboxHome returns a sandbox home that exists. BuildDocker prepares the
+// ~/.run mount point in it, and a launch has created the home by then.
+func testSandboxHome(t *testing.T) string {
+	t.Helper()
+	home := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(home, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
 // skipIfNoDocker skips the test when `docker build` is unavailable: Docker not
 // installed, the daemon not running, or write operations blocked (e.g. inside a
 // devsandbox where the Docker proxy blocks container/build writes). Every caller
@@ -145,7 +156,7 @@ func TestDockerIsolator_Build_BasicArgs(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:  "/tmp/test-project",
-		SandboxHome: "/tmp/test-sandbox",
+		SandboxHome: testSandboxHome(t),
 		HomeDir:     "/home/testuser",
 		Shell:       "/bin/bash",
 		Environment: map[string]string{"FOO": "bar"},
@@ -196,7 +207,7 @@ func TestDockerIsolator_Build_WithProxy(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:   "/tmp/test-project",
-		SandboxHome:  "/tmp/test-sandbox",
+		SandboxHome:  testSandboxHome(t),
 		HomeDir:      "/home/testuser",
 		Shell:        "/bin/bash",
 		ProxyEnabled: true,
@@ -244,7 +255,7 @@ func TestDockerIsolator_Build_WithResourceLimits(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:  "/tmp/test-project",
-		SandboxHome: "/tmp/test-sandbox",
+		SandboxHome: testSandboxHome(t),
 		HomeDir:     "/home/testuser",
 		Shell:       "/bin/bash",
 	}
@@ -278,7 +289,7 @@ func TestDockerIsolator_Build_EnvFilesAlwaysHidden(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:   projectDir,
-		SandboxHome:  "/tmp/test-sandbox",
+		SandboxHome:  testSandboxHome(t),
 		HomeDir:      "/home/testuser",
 		Shell:        "/bin/bash",
 		HideEnvFiles: true,
@@ -310,7 +321,7 @@ func TestDockerIsolator_Build_WithCommand(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:  "/tmp/test-project",
-		SandboxHome: "/tmp/test-sandbox",
+		SandboxHome: testSandboxHome(t),
 		HomeDir:     "/home/testuser",
 		Shell:       "/bin/bash",
 		Command:     []string{"echo", "hello"},
@@ -336,7 +347,7 @@ func TestDockerIsolator_Build_BindingNotExists(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:  "/tmp/test-project",
-		SandboxHome: "/tmp/test-sandbox",
+		SandboxHome: testSandboxHome(t),
 		HomeDir:     "/home/testuser",
 		Shell:       "/bin/bash",
 		Bindings: []Binding{
@@ -365,7 +376,7 @@ func TestDockerIsolator_Build_OptionalBindingNotExists(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:  "/tmp/test-project",
-		SandboxHome: "/tmp/test-sandbox",
+		SandboxHome: testSandboxHome(t),
 		HomeDir:     "/home/testuser",
 		Shell:       "/bin/bash",
 		Bindings: []Binding{
@@ -542,7 +553,7 @@ func TestDockerIsolator_BuildDocker_KeepContainer_Create(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:  "/tmp/test-project-unique-12345",
-		SandboxHome: "/tmp/test-sandbox",
+		SandboxHome: testSandboxHome(t),
 		HomeDir:     "/home/testuser",
 		Shell:       "/bin/bash",
 	}
@@ -596,7 +607,7 @@ func TestDockerIsolator_BuildDocker_KeepContainer_Labels(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:  "/tmp/test-label-project",
-		SandboxHome: "/tmp/test-sandbox",
+		SandboxHome: testSandboxHome(t),
 		HomeDir:     "/home/testuser",
 		Shell:       "/bin/bash",
 	}
@@ -807,7 +818,7 @@ func TestDockerIsolator_ConfigHash_ChangesOnGeneratedToolFile(t *testing.T) {
 	writeHostIdentity("First")
 	first := iso.configHash(cfg)
 
-	safe := filepath.Join(sandboxHome, ".gitconfig.safe")
+	safe := filepath.Join(tools.GeneratedDir(sandboxHome), ".gitconfig.safe")
 	before, err := os.ReadFile(safe)
 	if err != nil {
 		t.Fatalf("git setup did not generate %s: %v", safe, err)
@@ -841,8 +852,8 @@ func TestDockerIsolator_ConfigHash_IgnoresHostFileContent(t *testing.T) {
 	}
 	mount := hostFile + ":/home/sandboxuser/hostfile:ro"
 
-	if _, ok := generatedMountDigest(mount, sandboxHome); ok {
-		t.Error("a mount source outside the sandbox home must not be content-hashed")
+	if _, ok := generatedMountDigest(mount, tools.GeneratedDir(sandboxHome)); ok {
+		t.Error("a mount source outside the generated directory must not be content-hashed")
 	}
 
 	generated := filepath.Join(sandboxHome, "generated")
@@ -924,7 +935,7 @@ func TestDockerIsolator_BuildDocker_KeepContainer_ConfigHashLabel(t *testing.T) 
 
 	cfg := &Config{
 		ProjectDir:   "/tmp/test-hash-project",
-		SandboxHome:  "/tmp/test-sandbox",
+		SandboxHome:  testSandboxHome(t),
 		HomeDir:      "/home/testuser",
 		Shell:        "/bin/bash",
 		ProxyEnabled: true,
@@ -950,7 +961,7 @@ func TestDockerIsolator_Build_CacheVolume(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:  "/tmp/test-project",
-		SandboxHome: "/tmp/test-sandbox",
+		SandboxHome: testSandboxHome(t),
 		HomeDir:     "/home/testuser",
 		Shell:       "/bin/bash",
 	}
@@ -1807,7 +1818,7 @@ func TestDockerIsolator_Build_EnvVarsOverridePassthrough(t *testing.T) {
 
 	cfg := &Config{
 		ProjectDir:     "/tmp/test-project",
-		SandboxHome:    "/tmp/test-sandbox",
+		SandboxHome:    testSandboxHome(t),
 		HomeDir:        "/home/testuser",
 		Shell:          "/bin/bash",
 		Environment:    map[string]string{},

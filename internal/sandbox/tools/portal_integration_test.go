@@ -50,7 +50,7 @@ func TestPortal_Integration_ProxyStartStop(t *testing.T) {
 	}
 
 	// A concurrent session's socket must survive this instance's teardown.
-	peerDir := filepath.Join(sandboxHome, runDirName, "1", "dbus")
+	peerDir := filepath.Join(HostRunDirRoot(sandboxHome), "1", "dbus")
 	if err := os.MkdirAll(peerDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

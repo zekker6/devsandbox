@@ -7,7 +7,7 @@ import (
 )
 
 // SafePath converts an absolute mount destination into the directory name
-// used under <sandboxHome>/overlay/.
+// used under <sandboxRoot>/overlay/.
 //
 // It strips the leading "/" and replaces remaining "/" with "_". Rejects
 // relative paths, empty paths, and paths containing ".." segments.

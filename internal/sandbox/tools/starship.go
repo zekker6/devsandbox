@@ -34,7 +34,7 @@ func (s *Starship) Available(homeDir string) bool {
 
 func (s *Starship) Bindings(homeDir, sandboxHome string) []Binding {
 	starshipConfig := filepath.Join(homeDir, ".config", "starship.toml")
-	sandboxStarshipConfig := filepath.Join(sandboxHome, ".config", "starship.toml")
+	sandboxStarshipConfig := generatedPath(sandboxHome, "starship.toml")
 
 	return []Binding{
 		{
@@ -75,7 +75,7 @@ func (s *Starship) Check(homeDir string) CheckResult {
 // Setup implements ToolWithSetup to generate the sandbox-aware starship config.
 func (s *Starship) Setup(homeDir, sandboxHome string) error {
 	srcPath := filepath.Join(homeDir, ".config", "starship.toml")
-	destPath := filepath.Join(sandboxHome, ".config", "starship.toml")
+	destPath := generatedPath(sandboxHome, "starship.toml")
 
 	indicator := `
 

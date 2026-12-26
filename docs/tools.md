@@ -110,9 +110,9 @@ Checking tools...
     ✓ ~/.config/mise
     ✓ ~/.local/share/mise
 ✓ git (/usr/bin/git)
-    ○ ~/.local/share/devsandbox/<project>/home/.gitconfig.safe (optional, missing)
-    ○ ~/.local/share/devsandbox/<project>/home/.gitignore.safe (optional, missing)
-    ○ ~/.local/share/devsandbox/<project>/home/.gitattributes.safe (optional, missing)
+    ○ ~/.local/share/devsandbox/<project>/generated/.gitconfig.safe (optional, missing)
+    ○ ~/.local/share/devsandbox/<project>/generated/.gitignore.safe (optional, missing)
+    ○ ~/.local/share/devsandbox/<project>/generated/.gitattributes.safe (optional, missing)
     • config: ~/.gitconfig
     • config: ~/.config/git/ignore
 ✓ claude (/home/user/.local/bin/claude)
@@ -847,7 +847,7 @@ socket = "/path/to/docker.sock"
 
 ### How It Works
 
-1. A Unix socket proxy is created at `$HOME/.run/<pid>/docker.sock` inside the sandbox, where `<pid>` is the devsandbox process that owns the session. Sandbox home is shared by every session for the project, so the socket is kept per-session to stop a second session from unlinking a live one's socket.
+1. A Unix socket proxy is created at `$HOME/.run/<pid>/docker.sock` inside the sandbox, where `<pid>` is the devsandbox process that owns the session. Every session of the project shares `~/.run`, so each one keeps its socket in its own directory, and a second session cannot unlink a live one's socket. The directory lives outside the sandbox home on the host and is mounted read-only.
 2. The `DOCKER_HOST` environment variable is set to point to this socket
 3. All requests are filtered before being forwarded to the host Docker socket
 4. Write operations are blocked with an HTTP 403 error
@@ -1039,7 +1039,7 @@ The option lists come from kitty **0.46.2**. A newer kitty that adds an option d
 
 | Resource | Mode | Purpose |
 |----------|------|---------|
-| Proxy socket (`$HOME/.run/<pid>/kitty.sock`) | read-write (proxy is local to the sandbox home) | kitty remote-control via the filtering proxy |
+| Proxy socket (`$HOME/.run/<pid>/kitty.sock`) | read-only mount of a host-only directory | kitty remote-control via the filtering proxy |
 | `kitty` binary | read-only | CLI for `kitty @ launch`, `kitty @ ls`, etc. |
 
 The host's real kitty socket is **not** bind-mounted into the sandbox.
@@ -1164,7 +1164,7 @@ herdr can remember which agent a pane was running and, after the server restarts
 
 | Resource | Mode | Purpose |
 | ---------- | ------ | --------- |
-| Proxy socket (`$HOME/.run/<pid>/herdr.sock`) | read-write (proxy is local to the sandbox home) | herdr control via the filtering proxy |
+| Proxy socket (`$HOME/.run/<pid>/herdr.sock`) | read-only mount of a host-only directory | herdr control via the filtering proxy |
 | Proxy socket, second path (`$HOME/.config/herdr/herdr.sock`) | read-write bind mount | the path herdr's client derives on its own, for subcommands that ignore `HERDR_SOCKET_PATH` |
 | `herdr` binary | read-only | CLI for `herdr tab create`, `herdr pane run`, etc. Skipped when the binary already sits under a mounted directory, as mise installs do. |
 
@@ -1181,7 +1181,7 @@ On Linux with bwrap or Docker, the proxy socket is bind-mounted into the sandbox
 
 The relay lives in the image, so after upgrading devsandbox the image has to carry the matching shim: `docker pull ghcr.io/zekker6/devsandbox:latest`, `devsandbox image build`, then remove the kept container so it is recreated. With an older image a launch in `auto` mode still proceeds, with a warning that names these steps and that the herdr socket is unreachable from the sandbox; under `mode = "enforce"`, where the proxy was asked for by name, a relay that cannot start fails the launch. The relay needs a kept container (`keep_container = true`, the default): an ephemeral `docker run --rm` session cannot be exec'd into, and such a launch warns that the sockets are unreachable for that run.
 
-The krun backend shares the sandbox home over virtio-fs and has the same problem, and deliberately gets no relay yet: that share is writable from the guest, so the host would dial a socket path the guest can replace. herdr and kitty remain unreachable from a krun sandbox.
+The krun backend shares its mounts over virtio-fs and has the same problem. It has no relay yet, so herdr and kitty remain unreachable from a krun sandbox.
 
 The second socket path exists because a few subcommands bypass the environment variable. `herdr session list` connects directly to `<config dir>/herdr.sock` and reports the session `stopped` when that fails - which it always did in the sandbox, since the host socket is never mounted. That probe is `connect(2)` only, with no protocol traffic, so pointing it at the proxy makes the status correct without any request crossing the filter. It is the same filtered socket under a second name, so it grants no additional reach.
 
@@ -1295,7 +1295,7 @@ A launcher with no herdr-core branch fails with "no overlay terminal available" 
 
 | Resource | Mode | Purpose |
 | ---------- | ------ | --------- |
-| Proxy socket (`$HOME/.run/<pid>/hc.sock`) | read-write (proxy is local to the sandbox home) | herdr-core access via the filtering proxy |
+| Proxy socket (`$HOME/.run/<pid>/hc.sock`) | read-only mount of a host-only directory | herdr-core access via the filtering proxy |
 | `hc` binary | read-only | Skipped when the binary already sits under a mounted directory. |
 
 The host's herdr-core socket is **not** bind-mounted into the sandbox. On macOS Docker the proxy socket reaches the sandbox through the same [socket relay](#how-the-proxy-socket-reaches-the-sandbox) as herdr and kitty.

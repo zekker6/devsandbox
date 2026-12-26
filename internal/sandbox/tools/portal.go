@@ -10,8 +10,6 @@ import (
 	"reflect"
 	"strings"
 	"time"
-
-	"devsandbox/internal/fsutil"
 )
 
 func init() {
@@ -78,12 +76,12 @@ func (p *Portal) SetLogger(logger ErrorLogger) {
 	p.logger = logger
 }
 
-// proxySocketDir returns the directory for the proxy socket inside sandbox home.
+// proxySocketDir returns the host directory for the proxy socket.
 // It is private to this process so that a concurrent session for the same
 // project cannot unlink a live socket. Its own subdirectory keeps the other
 // tools' sockets out of the read-only bind published at XDG_RUNTIME_DIR.
 func (p *Portal) proxySocketDir(sandboxHome string) string {
-	return filepath.Join(RunDir(sandboxHome), "dbus")
+	return filepath.Join(HostRunDir(sandboxHome), "dbus")
 }
 
 // buildProxyArgs constructs xdg-dbus-proxy arguments.
@@ -181,13 +179,7 @@ func (p *Portal) Setup(homeDir, sandboxHome string) error {
 		return nil
 	}
 
-	infoPath := filepath.Join(sandboxHome, ".flatpak-info")
-	// The destination is inside the sandbox home, which is bound read-write
-	// into the sandbox: a previous session can leave a symlink here pointing
-	// at a host file, and os.WriteFile would follow it and truncate that file.
-	// WriteFileAtomicIfChanged renames a fresh inode over any symlink and skips
-	// rewriting when the regular file already holds identical bytes.
-	return fsutil.WriteFileAtomicIfChanged(infoPath, []byte(flatpakInfoContent), 0o644)
+	return writeGenerated(generatedPath(sandboxHome, ".flatpak-info"), []byte(flatpakInfoContent))
 }
 
 func (p *Portal) Bindings(homeDir, sandboxHome string) []Binding {
@@ -199,7 +191,7 @@ func (p *Portal) Bindings(homeDir, sandboxHome string) []Binding {
 	proxyDir := p.proxySocketDir(sandboxHome)
 	dest := filepath.Join(p.xdgRuntime, ".dbus-proxy")
 
-	flatpakInfoSrc := filepath.Join(sandboxHome, ".flatpak-info")
+	flatpakInfoSrc := generatedPath(sandboxHome, ".flatpak-info")
 
 	return []Binding{
 		{

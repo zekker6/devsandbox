@@ -95,16 +95,16 @@ func (d *Docker) Available(homeDir string) bool {
 }
 
 // socketPath returns the path where the proxy socket will be created.
-// It's placed in sandboxHome so it's visible inside the sandbox, under this
-// process's run directory so that a concurrent session for the same project
-// cannot unlink a live socket.
+// It's placed under this process's run directory, which RunDirBinding makes
+// visible inside the sandbox, so that a concurrent session for the same
+// project cannot unlink a live socket.
 func (d *Docker) socketPath(sandboxHome string) string {
-	return filepath.Join(RunDir(sandboxHome), dockerSocketName)
+	return filepath.Join(HostRunDir(sandboxHome), dockerSocketName)
 }
 
 // dockerConfig is the [tools.docker] section. It deliberately does not embed
-// MountModeConfig: the tool mounts nothing - the proxy socket lives under the
-// sandbox home, which is already bound - so mount_mode would have nothing to
+// MountModeConfig: the tool mounts nothing - the proxy socket lives in the run
+// directory, which every launch binds - so mount_mode would have nothing to
 // apply to.
 type dockerConfig struct {
 	Enabled bool   `toml:"enabled"`
@@ -124,7 +124,7 @@ func (d *Docker) Configure(globalCfg GlobalConfig, toolCfg map[string]any) {
 }
 
 func (d *Docker) Bindings(homeDir, sandboxHome string) []Binding {
-	// Docker tool uses proxy, socket is in sandboxHome which is already bound
+	// Docker tool uses proxy, socket is in the run directory which is already bound
 	return nil
 }
 
@@ -133,9 +133,8 @@ func (d *Docker) Environment(homeDir, sandboxHome string) []EnvVar {
 		return nil
 	}
 
-	// The socket is created under sandboxHome on the host, but sandboxHome is
-	// mounted at $HOME inside the sandbox, so the same relative path under
-	// homeDir is what the sandbox sees.
+	// The socket is created under HostRunDir on the host, which RunDirBinding
+	// publishes at RunDir(homeDir) inside the sandbox.
 	sandboxVisiblePath := filepath.Join(RunDir(homeDir), dockerSocketName)
 	return []EnvVar{
 		{Name: "DOCKER_HOST", Value: "unix://" + sandboxVisiblePath},

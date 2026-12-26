@@ -917,6 +917,112 @@ func TestBuilder_SuppressSSHAgent_SSHEnabled(t *testing.T) {
 	}
 }
 
+// The sandbox home is writable from inside the sandbox. A symlink planted
+// there must not make the host write outside the home on the next launch.
+func TestBuilder_SuppressSSHAgent_RefusesSymlinkOutOfSandboxHome(t *testing.T) {
+	tests := []struct {
+		name string
+		// plant creates a symlink in the sandbox home that leads to victim.
+		plant func(t *testing.T, sandboxHome, victimDir, victim string)
+		// victimName is the file name below the victim directory.
+		victimName string
+	}{
+		{
+			name:       "environment file",
+			victimName: "authorized_keys",
+			plant: func(t *testing.T, sandboxHome, _, victim string) {
+				if err := os.MkdirAll(filepath.Join(sandboxHome, ".ssh"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(victim, filepath.Join(sandboxHome, ".ssh", "environment")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "ssh directory",
+			victimName: "environment",
+			plant: func(t *testing.T, sandboxHome, victimDir, _ string) {
+				if err := os.Symlink(victimDir, filepath.Join(sandboxHome, ".ssh")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "wrapper",
+			victimName: "bashrc",
+			plant: func(t *testing.T, sandboxHome, _, victim string) {
+				if err := os.MkdirAll(filepath.Join(sandboxHome, ".local", "bin"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(victim, filepath.Join(sandboxHome, ".local", "bin", "ssh-agent")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name:       "bin directory",
+			victimName: "ssh-agent",
+			plant: func(t *testing.T, sandboxHome, victimDir, _ string) {
+				if err := os.MkdirAll(filepath.Join(sandboxHome, ".local"), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.Symlink(victimDir, filepath.Join(sandboxHome, ".local", "bin")); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sandboxHome := t.TempDir()
+			victimDir := t.TempDir()
+			victim := filepath.Join(victimDir, tt.victimName)
+			const content = "host data"
+			if err := os.WriteFile(victim, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			tt.plant(t, sandboxHome, victimDir, victim)
+
+			NewBuilder(&Config{HomeDir: "/home/test", SandboxHome: sandboxHome}).SuppressSSHAgent()
+
+			got, err := os.ReadFile(victim)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(got) != content {
+				t.Errorf("file outside the sandbox home was overwritten: %q", got)
+			}
+		})
+	}
+}
+
+// A leftover wrapper is removed by name. A symlink planted in its place must
+// lose the link, never the file it names.
+func TestBuilder_SuppressSSHAgent_SSHEnabledKeepsSymlinkTarget(t *testing.T) {
+	sandboxHome := t.TempDir()
+	victimDir := t.TempDir()
+	victim := filepath.Join(victimDir, "ssh-agent")
+	if err := os.WriteFile(victim, []byte("host data"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(sandboxHome, ".local"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(victimDir, filepath.Join(sandboxHome, ".local", "bin")); err != nil {
+		t.Fatal(err)
+	}
+
+	b := NewBuilder(&Config{HomeDir: "/home/test", SandboxHome: sandboxHome})
+	b.Bind(sandboxHome, "/home/test")
+	b.ROBind("/home/test/.ssh", "/home/test/.ssh")
+	b.SuppressSSHAgent()
+
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("file outside the sandbox home was removed: %v", err)
+	}
+}
+
 func TestBuilderErr(t *testing.T) {
 	cfg := &Config{
 		HomeDir:     "/home/test",
@@ -1258,8 +1364,9 @@ func TestBuilder_ApplyPersistentOverlay_ConcurrentSession(t *testing.T) {
 	}
 
 	// Compute the persistent upper dir path the same way persistentOverlayUpperDir does
-	sandboxHome := filepath.Join(tmpDir, "sandbox", "home")
-	persistentUpper, err := persistentOverlayUpperDir(sandboxHome, srcDir, "")
+	sandboxRoot := filepath.Join(tmpDir, "sandbox")
+	sandboxHome := SandboxHomePath(sandboxRoot)
+	persistentUpper, err := persistentOverlayUpperDir(sandboxRoot, srcDir, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1269,6 +1376,7 @@ func TestBuilder_ApplyPersistentOverlay_ConcurrentSession(t *testing.T) {
 
 	cfg := &Config{
 		HomeDir:      filepath.Join(tmpDir, "src"),
+		SandboxRoot:  sandboxRoot,
 		SandboxHome:  sandboxHome,
 		IsConcurrent: true,
 		SessionID:    "test1234",
@@ -1283,7 +1391,10 @@ func TestBuilder_ApplyPersistentOverlay_ConcurrentSession(t *testing.T) {
 		Category: tools.CategoryCache,
 	}
 
-	builder.applyPersistentOverlay(binding, srcDir, sandboxHome)
+	builder.applyPersistentOverlay(binding, srcDir)
+	if err := builder.Err(); err != nil {
+		t.Fatal(err)
+	}
 
 	args := builder.Build()
 	joined := strings.Join(args, " ")
@@ -1294,9 +1405,94 @@ func TestBuilder_ApplyPersistentOverlay_ConcurrentSession(t *testing.T) {
 	}
 
 	// Should have session-scoped overlay dirs
-	sessionOverlayBase := filepath.Join(sandboxHome, "overlay", "sessions", "test1234")
+	sessionOverlayBase := filepath.Join(sandboxRoot, "overlay", "sessions", "test1234")
 	if !strings.Contains(joined, sessionOverlayBase) {
 		t.Errorf("expected session-scoped overlay dir, got:\n%s", joined)
+	}
+}
+
+// tools.HostRunDirRoot derives the sandbox root from the sandbox home, because
+// internal/sandbox/tools cannot import this package. This pins the two.
+func TestHostRunDirRoot_IsUnderSandboxRoot(t *testing.T) {
+	root := filepath.Join(string(filepath.Separator), "base", "project-0123abcd")
+	got := tools.HostRunDirRoot(SandboxHomePath(root))
+	if want := filepath.Join(root, "run"); got != want {
+		t.Errorf("HostRunDirRoot = %q, want %q", got, want)
+	}
+}
+
+// The socket directories are host-only and reach the sandbox through one
+// read-only bind.
+func TestAddTools_MountsRunDirReadOnly(t *testing.T) {
+	home := t.TempDir()
+	sandboxRoot := t.TempDir()
+	sandboxHome := SandboxHomePath(sandboxRoot)
+	if err := os.MkdirAll(sandboxHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	b := NewBuilder(&Config{
+		HomeDir:     home,
+		SandboxRoot: sandboxRoot,
+		SandboxHome: sandboxHome,
+		ProjectDir:  t.TempDir(),
+	}).AddTools()
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
+
+	want := []string{"--ro-bind", filepath.Join(sandboxRoot, "run"), filepath.Join(home, ".run")}
+	args := b.Build()
+	found := 0
+	for i := 0; i+len(want) <= len(args); i++ {
+		if slices.Equal(args[i:i+len(want)], want) {
+			found++
+		}
+	}
+	if found != 1 {
+		t.Errorf("%v emitted %d times, want 1:\n%s", want, found, strings.Join(args, " "))
+	}
+}
+
+// A symlink where the upper dir belongs must abort the launch: bwrap would
+// mount its target read-write.
+func TestBuilder_ApplyPersistentOverlay_SymlinkedUpperAbortsLaunch(t *testing.T) {
+	tmpDir := t.TempDir()
+	srcDir := filepath.Join(tmpDir, "src", ".cache", "mise")
+	if err := os.MkdirAll(srcDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	outside := t.TempDir()
+
+	sandboxRoot := filepath.Join(tmpDir, "sandbox")
+	upper, err := persistentOverlayUpperDir(sandboxRoot, srcDir, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(upper), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, upper); err != nil {
+		t.Fatal(err)
+	}
+
+	builder := NewBuilder(&Config{
+		HomeDir:     filepath.Join(tmpDir, "src"),
+		SandboxRoot: sandboxRoot,
+		SandboxHome: SandboxHomePath(sandboxRoot),
+	})
+	builder.AddBaseArgs()
+	builder.applyPersistentOverlay(tools.Binding{
+		Source:   srcDir,
+		Type:     tools.MountOverlay,
+		Category: tools.CategoryCache,
+	}, srcDir)
+
+	if builder.Err() == nil {
+		t.Fatal("builder accepted a symlinked overlay upper dir")
+	}
+	if joined := strings.Join(builder.Build(), " "); strings.Contains(joined, outside) {
+		t.Errorf("symlink target reached the bwrap arguments:\n%s", joined)
 	}
 }
 
@@ -1414,9 +1610,13 @@ func TestAddTools_OhMyZshMountedOnce(t *testing.T) {
 
 	b := NewBuilder(&Config{
 		HomeDir:     home,
+		SandboxRoot: t.TempDir(),
 		SandboxHome: sandboxHome,
 		ProjectDir:  t.TempDir(),
 	}).AddTools()
+	if err := b.Err(); err != nil {
+		t.Fatal(err)
+	}
 
 	dest := filepath.Join(home, ".oh-my-zsh")
 	mounted := 0

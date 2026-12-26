@@ -49,7 +49,7 @@ func waitForFile(t *testing.T, path string) {
 // session's socket was gone for the rest of its life. Sandbox home is keyed on
 // the project, so both sessions genuinely share it here.
 func TestConcurrentSessions_DoNotDisturbEachOther(t *testing.T) {
-	sandboxHome := shortSocketDir(t)
+	sandboxHome := shortSandboxHome(t)
 
 	// Session one: a separate process, still running throughout.
 	helper := exec.Command(os.Args[0], "-test.run=^TestHelperConcurrentSession$")
@@ -62,7 +62,7 @@ func TestConcurrentSessions_DoNotDisturbEachOther(t *testing.T) {
 		_ = helper.Wait()
 	})
 
-	liveSocket := filepath.Join(sandboxHome, runDirName, strconv.Itoa(helper.Process.Pid), dockerSocketName)
+	liveSocket := filepath.Join(HostRunDirRoot(sandboxHome), strconv.Itoa(helper.Process.Pid), dockerSocketName)
 	waitForFile(t, liveSocket)
 
 	// Session two: this process, doing what a second session does on startup.

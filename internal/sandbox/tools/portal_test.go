@@ -55,7 +55,7 @@ func TestPortal_Configure_Disabled(t *testing.T) {
 func TestPortal_ProxySocketPath(t *testing.T) {
 	p := &Portal{}
 	path := p.proxySocketDir("/sandbox/home")
-	expected := filepath.Join(RunDir("/sandbox/home"), "dbus")
+	expected := filepath.Join(HostRunDir("/sandbox/home"), "dbus")
 	if path != expected {
 		t.Errorf("expected %q, got %q", expected, path)
 	}
@@ -83,7 +83,7 @@ func TestPortal_Stop_KeepsConcurrentSessionSocket(t *testing.T) {
 
 	// Stand in for a session that is still running: same sandbox home, its own
 	// run dir, socket in place.
-	peerDir := filepath.Join(sandboxHome, runDirName, "1", "dbus")
+	peerDir := filepath.Join(HostRunDirRoot(sandboxHome), "1", "dbus")
 	if err := os.MkdirAll(peerDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -258,7 +258,7 @@ func TestPortal_Setup_CreatesFlatpakInfo(t *testing.T) {
 		t.Fatalf("Setup failed: %v", err)
 	}
 
-	infoPath := filepath.Join(sandboxHome, ".flatpak-info")
+	infoPath := generatedPath(sandboxHome, ".flatpak-info")
 	data, err := os.ReadFile(infoPath)
 	if err != nil {
 		t.Fatalf("failed to read .flatpak-info: %v", err)
@@ -282,7 +282,7 @@ func TestPortal_Setup_Disabled(t *testing.T) {
 		t.Fatalf("Setup failed: %v", err)
 	}
 
-	infoPath := filepath.Join(sandboxHome, ".flatpak-info")
+	infoPath := generatedPath(sandboxHome, ".flatpak-info")
 	if _, err := os.Stat(infoPath); !os.IsNotExist(err) {
 		t.Error("expected .flatpak-info to NOT be created when disabled")
 	}

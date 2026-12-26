@@ -498,6 +498,21 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		notice.Info("Another session is active. Running in concurrent mode (overlay changes will be discarded on exit).")
 	}
 
+	// Overlay state used to live in the sandbox home, where sandboxed code
+	// could replace an upper dir with a symlink. Move a tree left there by an
+	// earlier version before anything mounts or sweeps the new location. A
+	// failure aborts the launch: continuing would create an empty tree at the
+	// new location, and the old state would never be moved after that.
+	switch legacy, err := sandbox.MigrateLegacyOverlayDir(cfg.SandboxRoot); {
+	case err != nil:
+		return fmt.Errorf("failed to move overlay state out of the sandbox home: %w", err)
+	case legacy == sandbox.LegacyOverlayMoved:
+		notice.Info("moved overlay state to %s", sandbox.OverlayDir(cfg.SandboxRoot))
+	case legacy == sandbox.LegacyOverlayNotDir:
+		notice.Warn("%s is not a directory, so no overlay state was moved out of the sandbox home. Earlier versions kept the overlay state of this sandbox there: inspect it",
+			filepath.Join(cfg.SandboxHome, "overlay"))
+	}
+
 	// Primary session: clean up stale session overlay dirs from crashed
 	// concurrent sessions.
 	//
@@ -509,7 +524,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 	// directory under overlay/sessions/ unconditionally, through the live
 	// session's own upper and work dirs.
 	if sessionHandle.IsPrimary() {
-		if removed, err := sandbox.CleanupStaleSessionDirs(cfg.SandboxHome); err != nil {
+		if removed, err := sandbox.CleanupStaleSessionDirs(cfg.SandboxRoot); err != nil {
 			notice.Warn("failed to clean stale session dirs: %v", err)
 		} else if removed > 0 {
 			notice.Info("cleaned up %d stale session overlay dir(s)", removed)
@@ -519,7 +534,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		// ~/.local/share/claude were migrated from persistent overlays to
 		// read-only bind mounts. Stale shadow files in those upper-dirs can
 		// mask real host binaries (see CHANGELOG Unreleased / Fixed).
-		if removed, err := sandbox.CleanupLegacyReadonlyBindOverlays(cfg.SandboxHome, cfg.HomeDir); err != nil {
+		if removed, err := sandbox.CleanupLegacyReadonlyBindOverlays(cfg.SandboxRoot, cfg.HomeDir); err != nil {
 			notice.Warn("failed to clean legacy overlay dirs: %v", err)
 		} else if removed > 0 {
 			notice.Info("cleaned up %d legacy overlay dir(s)", removed)
@@ -563,7 +578,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 	// Concurrent session: clean up session-scoped overlay dirs on exit.
 	if cfg.IsConcurrent {
 		defer func() {
-			if err := sandbox.CleanupSessionOverlays(cfg.SandboxHome, cfg.SessionID); err != nil {
+			if err := sandbox.CleanupSessionOverlays(cfg.SandboxRoot, cfg.SessionID); err != nil {
 				notice.Warn("failed to clean session overlays: %v", err)
 			}
 		}()
@@ -975,7 +990,7 @@ func printInfo(cfg *sandbox.Config) {
 	if cfg.DefaultMountMode != "readonly" && cfg.DefaultMountMode != "readwrite" {
 		fmt.Println()
 		fmt.Printf("Mount Mode: %s\n", cfg.DefaultMountMode)
-		fmt.Printf("  Overlay Dir: %s/overlay/\n", cfg.SandboxHome)
+		fmt.Printf("  Overlay Dir: %s/\n", sandbox.OverlayDir(cfg.SandboxRoot))
 	}
 }
 

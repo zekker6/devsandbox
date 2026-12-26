@@ -673,6 +673,16 @@ func (b *Builder) AddTools() *Builder {
 		}
 	}
 
+	// The socket directories of this sandbox's sessions live outside the
+	// sandbox home, where the sandbox cannot replace them, and are published
+	// read-only at ~/.run.
+	if err := tools.PrepareRunDirMount(sandboxHome); err != nil {
+		b.err = err
+		return b
+	}
+	runDir := tools.RunDirBinding(home, sandboxHome)
+	b.ROBind(runDir.Source, runDir.Dest)
+
 	// Apply bindings from all available tools. The shared temp directory is
 	// emitted once for the first enabled tool that declares it: several tools
 	// may depend on it, and mounting the same destination twice is a builder
@@ -686,13 +696,13 @@ func (b *Builder) AddTools() *Builder {
 		if _, ok := tool.(tools.ToolWithSharedTmp); ok && !sharedTmpApplied {
 			for _, binding := range tools.SharedTmpBinding(home, sandboxHome) {
 				ResolveBindingType(&binding, toolMountMode, b.cfg.DefaultMountMode)
-				b.applyBinding(binding, sandboxHome)
+				b.applyBinding(binding)
 			}
 			sharedTmpApplied = true
 		}
 		for _, binding := range tool.Bindings(home, sandboxHome) {
 			ResolveBindingType(&binding, toolMountMode, b.cfg.DefaultMountMode)
-			b.applyBinding(binding, sandboxHome)
+			b.applyBinding(binding)
 		}
 	}
 
@@ -716,7 +726,7 @@ func (b *Builder) configureTool(tool tools.ToolWithConfig, toolName string) {
 // applyBinding applies a single binding based on its type.
 // Overlay mounts only work on directories. If the source is a file,
 // overlay types fall back to read-only bind mount (safe default).
-func (b *Builder) applyBinding(binding tools.Binding, sandboxHome string) {
+func (b *Builder) applyBinding(binding tools.Binding) {
 	dest := binding.Dest
 	if dest == "" {
 		dest = binding.Source
@@ -737,7 +747,7 @@ func (b *Builder) applyBinding(binding tools.Binding, sandboxHome string) {
 		b.applyTmpOverlay(binding, dest)
 
 	case tools.MountOverlay:
-		b.applyPersistentOverlay(binding, dest, sandboxHome)
+		b.applyPersistentOverlay(binding, dest)
 
 	default: // MountBind or empty
 		b.applyBindMount(binding, dest)
@@ -821,18 +831,28 @@ func (b *Builder) applyTmpOverlay(binding tools.Binding, dest string) {
 	b.TmpOverlay(dest)
 }
 
+// failOverlay aborts the launch when the overlay dirs for dest cannot be used.
+// Skipping the mount would leave the sandbox running without the tool state
+// the user expects, and a refused symlink in the overlay tree is a finding the
+// user has to see, not a line in a log file.
+func (b *Builder) failOverlay(dest string, err error) {
+	if b.err == nil {
+		b.err = fmt.Errorf("overlay for %s: %w", dest, err)
+	}
+}
+
 // applyPersistentOverlay applies an overlay with persistent writes.
 // For concurrent sessions, the primary session's persistent upper dir is added
 // as an additional read-only lower layer, and writes go to session-scoped dirs.
-func (b *Builder) applyPersistentOverlay(binding tools.Binding, dest string, sandboxHome string) {
+func (b *Builder) applyPersistentOverlay(binding tools.Binding, dest string) {
 	// Check if source exists when optional
 	if binding.Optional && !pathExists(binding.Source) {
 		return
 	}
 
-	upperDir, workDir, err := createOverlayDirs(sandboxHome, dest, "", b.cfg.SessionID)
+	upperDir, workDir, err := createOverlayDirs(b.cfg.SandboxRoot, dest, "", b.cfg.SessionID)
 	if err != nil {
-		b.logWarnf("overlay dirs: %v", err)
+		b.failOverlay(dest, err)
 		return
 	}
 
@@ -851,10 +871,11 @@ func (b *Builder) applyPersistentOverlay(binding tools.Binding, dest string, san
 	// For concurrent sessions, add the primary session's persistent upper dir
 	// as an additional lower layer so the concurrent session sees installed tools/caches.
 	if b.cfg.IsConcurrent {
-		persistentUpper, err := persistentOverlayUpperDir(sandboxHome, dest, "")
+		persistentUpper, err := existingPersistentUpperDir(b.cfg.SandboxRoot, dest, "")
 		if err != nil {
-			b.logWarnf("mounts: %v", err)
-		} else if pathExists(persistentUpper) {
+			b.failOverlay(dest, err)
+			return
+		} else if persistentUpper != "" {
 			b.OverlaySrc(persistentUpper)
 		}
 	}
@@ -1184,18 +1205,19 @@ func (b *Builder) applyCustomOverlay(path string, rule mounts.Rule, tmpfs bool) 
 		return true
 	}
 
-	upperDir, workDir, err := createOverlayDirs(b.cfg.SandboxHome, path, "custom", b.cfg.SessionID)
+	upperDir, workDir, err := createOverlayDirs(b.cfg.SandboxRoot, path, "custom", b.cfg.SessionID)
 	if err != nil {
-		b.logWarnf("mounts: %v", err)
+		b.failOverlay(path, err)
 		return false
 	}
 
 	// For concurrent sessions, add primary session's persistent upper as lower layer
 	if b.cfg.IsConcurrent {
-		persistentUpper, err := persistentOverlayUpperDir(b.cfg.SandboxHome, path, "custom")
+		persistentUpper, err := existingPersistentUpperDir(b.cfg.SandboxRoot, path, "custom")
 		if err != nil {
-			b.logWarnf("mounts: %v", err)
-		} else if pathExists(persistentUpper) {
+			b.failOverlay(path, err)
+			return false
+		} else if persistentUpper != "" {
 			b.OverlaySrc(persistentUpper)
 		}
 	}
@@ -1371,35 +1393,42 @@ func (b *Builder) SuppressSSHAgent() *Builder {
 		}
 	}
 
-	wrapperPath := filepath.Join(b.cfg.SandboxHome, ".local", "bin", "ssh-agent")
+	// The sandbox home is writable from inside the sandbox, so every path
+	// below it may be a symlink the last session planted. os.Root refuses one
+	// that leaves the home; a plain os.WriteFile would truncate its target.
+	sandboxHome, err := os.OpenRoot(b.cfg.SandboxHome)
+	if err != nil {
+		b.logWarnf("failed to open sandbox home: %v", err)
+		return b
+	}
+	defer func() { _ = sandboxHome.Close() }()
+
+	wrapperPath := filepath.Join(".local", "bin", "ssh-agent")
 
 	if sshEnabled {
 		// Remove leftover wrapper from previous runs without SSH
-		_ = os.Remove(wrapperPath)
+		_ = sandboxHome.Remove(wrapperPath)
 		return b
 	}
 
 	// Create .ssh/environment in sandbox home to prevent "file not found" errors
-	hostSSHDir := filepath.Join(b.cfg.SandboxHome, ".ssh")
-	if err := os.MkdirAll(hostSSHDir, 0o700); err != nil {
+	if err := sandboxHome.MkdirAll(".ssh", 0o700); err != nil {
 		b.logWarnf("failed to create .ssh dir in sandbox home: %v", err)
 		return b
 	}
 
-	envFile := filepath.Join(hostSSHDir, "environment")
-	if err := os.WriteFile(envFile, nil, 0o600); err != nil {
+	if err := sandboxHome.WriteFile(filepath.Join(".ssh", "environment"), nil, 0o600); err != nil {
 		b.logWarnf("failed to create .ssh/environment: %v", err)
 	}
 
 	// Create no-op ssh-agent wrapper in ~/.local/bin/ to shadow the real binary.
 	// PATH includes ~/.local/bin before /usr/bin, so this takes precedence.
-	hostLocalBin := filepath.Join(b.cfg.SandboxHome, ".local", "bin")
-	if err := os.MkdirAll(hostLocalBin, 0o755); err != nil {
+	if err := sandboxHome.MkdirAll(filepath.Join(".local", "bin"), 0o755); err != nil {
 		b.logWarnf("failed to create .local/bin in sandbox home: %v", err)
 		return b
 	}
 
-	if err := os.WriteFile(wrapperPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
+	if err := sandboxHome.WriteFile(wrapperPath, []byte("#!/bin/sh\nexit 0\n"), 0o755); err != nil {
 		b.logWarnf("failed to create ssh-agent wrapper: %v", err)
 	}
 

@@ -122,9 +122,9 @@ func runOverlayMigrate(cmd *cobra.Command, f *overlayMigrateFlags) error {
 		BySandbox: map[string][]overlay.Operation{},
 	}
 	for _, name := range sandboxNames {
-		sandboxHome := filepath.Join(sandbox.SandboxBasePath(homeDir), name, "home")
+		sandboxRoot := filepath.Join(sandbox.SandboxBasePath(homeDir), name)
 		for _, hp := range hostPaths {
-			srcs, err := overlay.LocateUppers(sandboxHome, hp, f.primaryOnly)
+			srcs, err := overlay.LocateUppers(sandboxRoot, hp, f.primaryOnly)
 			if err != nil {
 				return fmt.Errorf("locate uppers (sandbox=%s path=%s): %w", name, hp, err)
 			}

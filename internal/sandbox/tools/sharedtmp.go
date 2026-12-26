@@ -8,12 +8,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"strconv"
 	"time"
 
 	"devsandbox/internal/cmdpattern"
 	"devsandbox/internal/fsutil"
-	"devsandbox/internal/procstate"
 )
 
 // sharedTmpRelPath is the root of the per-session directory shared read-write
@@ -255,23 +253,8 @@ func dirHasEntries(dir string) bool {
 // registered its own, and cleanupStaleRunDirs has removed the ones belonging to
 // processes that are gone — so anything else still alive is a sibling.
 func hasLiveSiblingSession(sandboxHome string) bool {
-	entries, err := os.ReadDir(filepath.Join(sandboxHome, runDirName))
-	if err != nil {
-		// A missing run directory means nothing registered. Any other read
-		// error leaves the question unanswered, and an unanswered question must
-		// not authorize a wipe.
-		return !os.IsNotExist(err)
-	}
-	self := os.Getpid()
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
-		pid, err := strconv.Atoi(e.Name())
-		if err != nil || pid == self {
-			continue
-		}
-		if procstate.Alive(pid) {
+	for _, loc := range runDirLocations(sandboxHome) {
+		if loc.hasLiveSibling() {
 			return true
 		}
 	}

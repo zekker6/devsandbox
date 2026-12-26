@@ -331,6 +331,9 @@ Sandbox data follows XDG conventions:
 │   │   ├── go-build/        # Go build cache
 │   │   └── go-mod/          # Go module cache
 │   └── go/                  # GOPATH
+├── overlay/                 # Upper layers of persistent overlays
+├── run/                     # Proxy sockets, one directory per session
+├── generated/               # Config files devsandbox writes and mounts read-only
 ├── .ca/                     # Proxy CA (if proxy mode used)
 │   ├── ca.crt
 │   ├── ca.key
@@ -339,6 +342,10 @@ Sandbox data follows XDG conventions:
     ├── proxy/               # HTTP request logs
     └── internal/            # Internal error logs
 ```
+
+Only `home/` is writable from inside the sandbox. `overlay/`, `run/` and `generated/` sit beside it because the host mounts or deletes what they hold, and a path the sandbox can write could be replaced with a symlink to a host directory. The sandbox sees `run/` read-only at `~/.run`.
+
+A sandbox created by an earlier version kept its overlay data in `home/overlay/`. The next launch moves it to `overlay/`, and until then `devsandbox overlay migrate` reads it where it is. If that tree holds a symlink where a directory belongs, the launch stops and names the path. Inspect it and remove it to continue. If `home/overlay` itself is a symlink or a file, the launch leaves it alone, warns you once and starts with empty overlay data.
 
 > **macOS (Docker backend):** The sandbox home directory is stored as a named Docker volume rather than at the host path shown above. Use `docker volume ls | grep devsandbox` to see volumes, or `devsandbox sandboxes list` to view all sandboxes with their storage type.
 
@@ -730,7 +737,7 @@ Overlayfs creates a layered filesystem:
 ```
 
 - **tmpoverlay**: Upper layer is tmpfs, discarded on exit
-- **overlay** (persistent): Upper layer stored in `~/.local/share/devsandbox/<project>/home/overlay/`
+- **overlay** (persistent): Upper layer stored in `~/.local/share/devsandbox/<project>/overlay/`, outside the sandbox home
 
 Only the `bwrap` backend realizes a `tmpoverlay` directory as a kernel overlayfs
 mount. The `docker` and `krun` backends copy the host source into the sandbox on
@@ -762,7 +769,7 @@ between runs instead of vanishing when the sandbox stops.
 
 ### Migrating Overlay Data to Host
 
-Under the default `split` policy, category-`data` and category-`cache` bindings mount as persistent overlays. Writes made inside the sandbox (e.g. Claude Code session JSONLs under `~/.claude/projects`, installed mise tools under `~/.local/share/mise`) accumulate in the sandbox's overlay upper directory under `~/.local/share/devsandbox/<sandbox>/home/overlay/.../upper/` and are **never** promoted to the real host path.
+Under the default `split` policy, category-`data` and category-`cache` bindings mount as persistent overlays. Writes made inside the sandbox (e.g. Claude Code session JSONLs under `~/.claude/projects`, installed mise tools under `~/.local/share/mise`) accumulate in the sandbox's overlay upper directory under `~/.local/share/devsandbox/<sandbox>/overlay/.../upper/` and are **never** promoted to the real host path.
 
 If you want to flip a binding from `overlay`/`split` to `readwrite` - or just surface accumulated sandbox state onto the host - use `devsandbox overlay migrate`:
 
@@ -820,7 +827,7 @@ Beyond the built-in security rules, you can configure custom mount rules to cont
 | `readonly`   | Host path visible inside sandbox, but writes blocked         |
 | `readwrite`  | Full read/write access to host path                          |
 | `hidden`     | Path replaced with `/dev/null` (files only)                  |
-| `overlay`    | Writes saved to sandbox home, host unchanged                 |
+| `overlay`    | Writes saved in the sandbox's overlay directory, host unchanged |
 | `tmpoverlay` | Writes go to tmpfs, discarded on exit                        |
 
 `hidden` is the only mode that conceals anything, and it applies to files only: a directory cannot be replaced with

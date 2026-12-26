@@ -42,12 +42,10 @@ const relayStderrLogLines = 100
 // macOS. Docker on Linux binds the home under the same kernel, where the
 // socket in the run directory just works.
 //
-// krun has the same problem (its home is a virtio-fs share) and deliberately
-// gets no relay yet: that share is guest-writable, so the host would dial a
-// path under RunDir(sandboxHome) that the guest can replace with a symlink to
-// the real herdr or kitty socket, and the guest's listener would unlink the
-// proxy's own socket file. A krun relay needs the proxies to listen in a
-// host-only directory first.
+// krun has the same problem (its mounts are virtio-fs shares) and has no relay
+// yet. The run directory used to be guest-writable, which ruled a relay out:
+// the guest could replace the path the host dials with a symlink to the real
+// herdr or kitty socket. HostRunDir is host-only now.
 func needsSocketRelay(goos string, microVM bool) bool {
 	return goos == "darwin" && !microVM
 }
@@ -62,7 +60,7 @@ type relaySocketSpec struct {
 }
 
 // relaySocketsFor collects the sockets of every enabled tool that declares
-// them. The host path comes from the same RunDir the tool listens under, and
+// them. The host path comes from the same HostRunDir the tool listens under, and
 // the guest primary from RunDir of the container home, which is where the
 // tool's own Environment points once remapEnvValue has run.
 func (d *DockerIsolator) relaySocketsFor(cfg *Config) []relaySocketSpec {
@@ -75,7 +73,7 @@ func (d *DockerIsolator) relaySocketsFor(cfg *Config) []relaySocketSpec {
 		for _, s := range rt.RelaySockets(cfg.HomeDir) {
 			spec := relaySocketSpec{
 				Name:       s.Name,
-				HostPath:   filepath.Join(tools.RunDir(cfg.SandboxHome), s.Name),
+				HostPath:   filepath.Join(tools.HostRunDir(cfg.SandboxHome), s.Name),
 				GuestPaths: []string{filepath.Join(tools.RunDir(containerHome), s.Name)},
 				Required:   s.Required,
 			}

@@ -29,7 +29,7 @@ func seedSandboxState(t *testing.T) (root, statePath string) {
 	t.Helper()
 
 	root = filepath.Join(t.TempDir(), "sandbox")
-	statePath = filepath.Join(root, "home", "overlay", "home_user_.cache", "upper")
+	statePath = filepath.Join(root, "overlay", "home_user_.cache", "upper")
 	if err := os.MkdirAll(statePath, 0o755); err != nil {
 		t.Fatalf("seed sandbox state: %v", err)
 	}

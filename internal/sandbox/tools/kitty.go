@@ -231,7 +231,7 @@ func (k *Kitty) Start(ctx context.Context, homeDir, sandboxHome string) error {
 		return fmt.Errorf("kitty: %w", err)
 	}
 
-	listenPath := filepath.Join(RunDir(sandboxHome), kittyProxySocketName)
+	listenPath := filepath.Join(HostRunDir(sandboxHome), kittyProxySocketName)
 	if err := checkSocketPath(listenPath); err != nil {
 		return fmt.Errorf("kitty: %w", err)
 	}

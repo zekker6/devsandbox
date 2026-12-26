@@ -219,7 +219,7 @@ func (h *Hc) Start(ctx context.Context, homeDir, sandboxHome string) error {
 	if _, err := ensureRunDir(sandboxHome); err != nil {
 		return fmt.Errorf("hc: %w", err)
 	}
-	listenPath := filepath.Join(RunDir(sandboxHome), hcProxySocketName)
+	listenPath := filepath.Join(HostRunDir(sandboxHome), hcProxySocketName)
 	if err := checkSocketPath(listenPath); err != nil {
 		return fmt.Errorf("hc: %w", err)
 	}

@@ -265,11 +265,11 @@ func TestDesignateSession_SecondHolderUsesSessionOverlay(t *testing.T) {
 	}
 
 	const dest = "/home/user/.cache/mise"
-	primaryUpper, primaryWork, err := createOverlayDirs(home, dest, "", primary.SessionID)
+	primaryUpper, primaryWork, err := createOverlayDirs(root, dest, "", primary.SessionID)
 	if err != nil {
 		t.Fatalf("primary overlay dirs: %v", err)
 	}
-	concurrentUpper, concurrentWork, err := createOverlayDirs(home, dest, "", concurrent.SessionID)
+	concurrentUpper, concurrentWork, err := createOverlayDirs(root, dest, "", concurrent.SessionID)
 	if err != nil {
 		t.Fatalf("concurrent overlay dirs: %v", err)
 	}
@@ -278,7 +278,7 @@ func TestDesignateSession_SecondHolderUsesSessionOverlay(t *testing.T) {
 		t.Fatalf("concurrent session shares the primary's overlay dirs: upper=%s work=%s",
 			concurrentUpper, concurrentWork)
 	}
-	sessionBase := filepath.Join(home, "overlay", "sessions", concurrent.SessionID)
+	sessionBase := filepath.Join(root, "overlay", "sessions", concurrent.SessionID)
 	if !strings.HasPrefix(concurrentUpper, sessionBase+string(os.PathSeparator)) {
 		t.Errorf("concurrent upper %s is not under %s", concurrentUpper, sessionBase)
 	}

@@ -92,7 +92,7 @@ func TestGit_Bindings_ReadOnly_NoProject(t *testing.T) {
 	b := bindings[0]
 
 	// Check source is the safe gitconfig in sandbox home
-	expectedSource := "/sandbox/home/.gitconfig.safe"
+	expectedSource := "/sandbox/generated/.gitconfig.safe"
 	if b.Source != expectedSource {
 		t.Errorf("expected source %q, got %q", expectedSource, b.Source)
 	}
@@ -168,7 +168,7 @@ func TestGit_Bindings_ReadOnly_WithGitDir(t *testing.T) {
 
 	// Find the sanitized .git/config binding — must be the safe file from sandbox home,
 	// NOT /dev/null (which would break `git log`, pre-commit hooks, and any other git command).
-	expectedSafeRepoConfig := filepath.Join(sandboxHome, ".git-config.safe")
+	expectedSafeRepoConfig := generatedPath(sandboxHome, ".git-config.safe")
 	var configBinding *Binding
 	for i := range bindings {
 		if bindings[i].Dest == gitConfig {
@@ -321,7 +321,7 @@ func TestGit_Setup_DisabledMode(t *testing.T) {
 	}
 
 	// Safe gitconfig should NOT be created
-	safeConfig := filepath.Join(sandboxHome, ".gitconfig.safe")
+	safeConfig := generatedPath(sandboxHome, ".gitconfig.safe")
 	if _, err := os.Stat(safeConfig); !os.IsNotExist(err) {
 		t.Error("safe gitconfig should not be created for disabled mode")
 	}
@@ -360,7 +360,7 @@ func TestGit_Setup_ReadWriteMode(t *testing.T) {
 	}
 
 	// Safe gitconfig should NOT be created
-	safeConfig := filepath.Join(sandboxHome, ".gitconfig.safe")
+	safeConfig := generatedPath(sandboxHome, ".gitconfig.safe")
 	if _, err := os.Stat(safeConfig); !os.IsNotExist(err) {
 		t.Error("safe gitconfig should not be created for readwrite mode")
 	}
@@ -390,7 +390,7 @@ func TestGit_Setup_ReadOnlyMode_NoGitconfig(t *testing.T) {
 	}
 
 	// Safe gitconfig should NOT be created (no source)
-	safeConfig := filepath.Join(sandboxHome, ".gitconfig.safe")
+	safeConfig := generatedPath(sandboxHome, ".gitconfig.safe")
 	if _, err := os.Stat(safeConfig); !os.IsNotExist(err) {
 		t.Error("safe gitconfig should not be created when source doesn't exist")
 	}
@@ -438,7 +438,7 @@ func TestGit_Setup_ReadOnlyMode_GeneratesSafeConfig(t *testing.T) {
 	}
 
 	// Safe gitconfig should be created
-	safeConfig := filepath.Join(sandboxHome, ".gitconfig.safe")
+	safeConfig := generatedPath(sandboxHome, ".gitconfig.safe")
 	data, err := os.ReadFile(safeConfig)
 	if err != nil {
 		t.Fatalf("failed to read safe gitconfig: %v", err)
@@ -1097,7 +1097,7 @@ func TestGit_Setup_ReadOnlyMode_GeneratesSafeRepoConfig(t *testing.T) {
 		t.Fatalf("Setup failed: %v", err)
 	}
 
-	safePath := filepath.Join(sandboxHome, ".git-config.safe")
+	safePath := generatedPath(sandboxHome, ".git-config.safe")
 	data, err := os.ReadFile(safePath)
 	if err != nil {
 		t.Fatalf("safe repo config not generated: %v", err)
@@ -1148,7 +1148,10 @@ func TestGit_Setup_ReadOnlyMode_RepoConfigDestinationIsSymlink(t *testing.T) {
 	const victimContent = "host file the sandbox must not reach\n"
 	writeFile(t, victim, victimContent)
 
-	safePath := filepath.Join(sandboxHome, ".git-config.safe")
+	if err := os.MkdirAll(GeneratedDir(sandboxHome), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	safePath := generatedPath(sandboxHome, ".git-config.safe")
 	if err := os.Symlink(victim, safePath); err != nil {
 		t.Fatalf("symlink: %v", err)
 	}
@@ -1211,7 +1214,7 @@ func TestGit_Setup_ReadOnlyMode_NoRepoConfig(t *testing.T) {
 		t.Errorf("Setup should succeed when .git/config is missing, got: %v", err)
 	}
 
-	safePath := filepath.Join(sandboxHome, ".git-config.safe")
+	safePath := generatedPath(sandboxHome, ".git-config.safe")
 	if _, err := os.Stat(safePath); !os.IsNotExist(err) {
 		t.Error("safe repo config should not be created when source is missing")
 	}
@@ -1249,7 +1252,7 @@ func TestGit_Setup_ReadOnlyMode_NonRegularRepoConfig(t *testing.T) {
 		t.Errorf("Setup should tolerate non-regular .git/config, got: %v", err)
 	}
 
-	safePath := filepath.Join(sandboxHome, ".git-config.safe")
+	safePath := generatedPath(sandboxHome, ".git-config.safe")
 	if _, err := os.Stat(safePath); !os.IsNotExist(err) {
 		t.Error("safe repo config should not be created when source is non-regular")
 	}
@@ -1370,7 +1373,10 @@ func TestGit_Bindings_Categories(t *testing.T) {
 	t.Run("readonly mode", func(t *testing.T) {
 		tmpDir := t.TempDir()
 		sandboxHome := t.TempDir()
-		if err := os.WriteFile(filepath.Join(sandboxHome, ".gitconfig.safe"), []byte("[user]\n"), 0o644); err != nil {
+		if err := os.MkdirAll(GeneratedDir(sandboxHome), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(generatedPath(sandboxHome, ".gitconfig.safe"), []byte("[user]\n"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 
@@ -2327,7 +2333,7 @@ func TestGit_SetupUserGitconfig_ResolverFailureFallsBack(t *testing.T) {
 		t.Fatalf("Setup must not fail when the resolver does: %v", err)
 	}
 
-	data, err := os.ReadFile(filepath.Join(sandboxHome, ".gitconfig.safe"))
+	data, err := os.ReadFile(generatedPath(sandboxHome, ".gitconfig.safe"))
 	if err != nil {
 		t.Fatalf("safe gitconfig not generated: %v", err)
 	}
@@ -2395,7 +2401,7 @@ func TestGit_SetupUserGitconfig_OldGitFallsBackSilently(t *testing.T) {
 		t.Fatalf("Setup must not fail on an old git: %v", err)
 	}
 
-	data, err := os.ReadFile(filepath.Join(sandboxHome, ".gitconfig.safe"))
+	data, err := os.ReadFile(generatedPath(sandboxHome, ".gitconfig.safe"))
 	if err != nil {
 		t.Fatalf("safe gitconfig not generated: %v", err)
 	}
@@ -2471,7 +2477,7 @@ func TestGit_Setup_ReadOnlyMode_XDGOnlyConfig(t *testing.T) {
 		t.Fatalf("Setup failed: %v", err)
 	}
 
-	data, err := os.ReadFile(filepath.Join(sandboxHome, ".gitconfig.safe"))
+	data, err := os.ReadFile(generatedPath(sandboxHome, ".gitconfig.safe"))
 	if err != nil {
 		t.Fatalf("safe gitconfig not generated for an XDG-only host: %v", err)
 	}
@@ -2501,7 +2507,10 @@ func TestGit_SetupUserGitconfig_RegeneratesWhenSafeIsNewer(t *testing.T) {
 	writeFile(t, filepath.Join(homeDir, ".gitconfig"),
 		"[user]\n\tname = Current User\n\temail = current@example.com\n")
 
-	safeConfig := filepath.Join(sandboxHome, ".gitconfig.safe")
+	if err := os.MkdirAll(GeneratedDir(sandboxHome), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	safeConfig := generatedPath(sandboxHome, ".gitconfig.safe")
 	writeFile(t, safeConfig, "[user]\n\tname = Stale User\n")
 
 	future := time.Now().Add(time.Hour)
@@ -2564,7 +2573,7 @@ func TestGit_Setup_ReadOnlyMode_IdentityFromInclude(t *testing.T) {
 		t.Fatalf("Setup failed: %v", err)
 	}
 
-	data, err := os.ReadFile(filepath.Join(sandboxHome, ".gitconfig.safe"))
+	data, err := os.ReadFile(generatedPath(sandboxHome, ".gitconfig.safe"))
 	if err != nil {
 		t.Fatalf("safe gitconfig not generated: %v", err)
 	}
@@ -2854,7 +2863,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if values["core.excludesfile"] != want {
 			t.Errorf("core.excludesfile = %q, want %q", values["core.excludesfile"], want)
 		}
-		data, err := os.ReadFile(filepath.Join(f.sandboxHome, ".gitignore.safe"))
+		data, err := os.ReadFile(generatedPath(f.sandboxHome, ".gitignore.safe"))
 		if err != nil {
 			t.Fatalf("copy not written: %v", err)
 		}
@@ -2879,7 +2888,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if values["core.attributesfile"] != want {
 			t.Errorf("core.attributesfile = %q, want %q", values["core.attributesfile"], want)
 		}
-		data, err := os.ReadFile(filepath.Join(f.sandboxHome, ".gitattributes.safe"))
+		data, err := os.ReadFile(generatedPath(f.sandboxHome, ".gitattributes.safe"))
 		if err != nil {
 			t.Fatalf("copy not written: %v", err)
 		}
@@ -2899,7 +2908,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if values["core.excludesfile"] != "~/.gitignore.safe" {
 			t.Fatalf("tilde value not expanded, key = %q", values["core.excludesfile"])
 		}
-		data, err := os.ReadFile(filepath.Join(f.sandboxHome, ".gitignore.safe"))
+		data, err := os.ReadFile(generatedPath(f.sandboxHome, ".gitignore.safe"))
 		if err != nil || string(data) != "build/\n" {
 			t.Errorf("copy = %q, err = %v", data, err)
 		}
@@ -2921,7 +2930,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if values["core.attributesfile"] != "~/.gitattributes.safe" {
 			t.Errorf("core.attributesfile = %q, want the XDG default to be carried", values["core.attributesfile"])
 		}
-		data, err := os.ReadFile(filepath.Join(f.sandboxHome, ".gitignore.safe"))
+		data, err := os.ReadFile(generatedPath(f.sandboxHome, ".gitignore.safe"))
 		if err != nil || string(data) != "xdg-ignored\n" {
 			t.Errorf("copy = %q, err = %v", data, err)
 		}
@@ -2941,7 +2950,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if _, ok := values["core.excludesfile"]; ok {
 			t.Errorf("core.excludesfile = %q, want it dropped", values["core.excludesfile"])
 		}
-		if _, err := os.Stat(filepath.Join(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
+		if _, err := os.Stat(generatedPath(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
 			t.Errorf("no copy should be written, stat err = %v", err)
 		}
 		if stderr.Len() != 0 {
@@ -2999,7 +3008,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if _, ok := values["core.excludesfile"]; ok {
 			t.Error("a source inside the project dir must not be emitted")
 		}
-		if _, err := os.Stat(filepath.Join(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
+		if _, err := os.Stat(generatedPath(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
 			t.Error("the project dir is already mounted; copying would shadow the live file")
 		}
 		if !strings.Contains(stderr.String(), src) {
@@ -3035,7 +3044,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if _, ok := values["core.excludesfile"]; ok {
 			t.Error("an empty value names no file, so nothing may be emitted for it")
 		}
-		if _, err := os.Stat(filepath.Join(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
+		if _, err := os.Stat(generatedPath(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
 			t.Error("an emptied key must not be overridden by the XDG default")
 		}
 		if stderr.Len() != 0 {
@@ -3063,7 +3072,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if _, ok := values["core.excludesfile"]; ok {
 			t.Error("a value the sandbox could have written must not be acted on")
 		}
-		if _, err := os.Stat(filepath.Join(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
+		if _, err := os.Stat(generatedPath(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
 			t.Error("no host file may be copied on the strength of a sandbox-supplied path")
 		}
 		if !strings.Contains(stderr.String(), sandboxWritable) {
@@ -3090,7 +3099,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if _, ok := values["core.excludesfile"]; ok {
 			t.Error("a value the sandbox could have written must not be acted on")
 		}
-		if _, err := os.Stat(filepath.Join(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
+		if _, err := os.Stat(generatedPath(f.sandboxHome, ".gitignore.safe")); !os.IsNotExist(err) {
 			t.Error("no host file may be copied on the strength of a sandbox-supplied path")
 		}
 		if !strings.Contains(stderr.String(), sandboxWritable) {
@@ -3119,7 +3128,7 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 		if _, ok := values["core.excludesfile"]; ok {
 			t.Error("a source inside the sandbox home must not be emitted")
 		}
-		if data, err := os.ReadFile(filepath.Join(f.sandboxHome, ".gitignore.safe")); err == nil {
+		if data, err := os.ReadFile(generatedPath(f.sandboxHome, ".gitignore.safe")); err == nil {
 			t.Errorf("no copy may be written from the sandbox home, got %q", data)
 		}
 		if !strings.Contains(stderr.String(), src) {
@@ -3150,10 +3159,13 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 
 		// devsandbox's own failure, not a mistake in the user's config, so it
 		// is reported whether the key was configured or defaulted.
-		missingSandboxHome := filepath.Join(f.sandboxHome, "does", "not", "exist")
+		// A file where the sandbox root belongs, so the directory for
+		// generated files cannot be created.
+		blocker := filepath.Join(t.TempDir(), "blocker")
+		writeFile(t, blocker, "")
 		values := map[string]string{"core.excludesfile": src}
 		g := &Git{mode: GitModeReadOnly, projectDir: f.projectDir}
-		g.copyAuxFiles(values, hostOrigins(f.homeDir, values), f.homeDir, missingSandboxHome)
+		g.copyAuxFiles(values, hostOrigins(f.homeDir, values), f.homeDir, filepath.Join(blocker, "home"))
 
 		if _, ok := values["core.excludesfile"]; ok {
 			t.Error("a key whose copy failed must not be emitted")
@@ -3166,7 +3178,10 @@ func TestGit_CopyAuxFiles(t *testing.T) {
 	t.Run("a copy from a previous launch is removed when the key goes away", func(t *testing.T) {
 		f := setup(t)
 		captureNotices(t)
-		stale := filepath.Join(f.sandboxHome, ".gitignore.safe")
+		if err := os.MkdirAll(GeneratedDir(f.sandboxHome), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		stale := generatedPath(f.sandboxHome, ".gitignore.safe")
 		writeFile(t, stale, "rules from an earlier launch\n")
 
 		// Nothing configured and no XDG default present: this launch carries
@@ -4004,7 +4019,7 @@ func TestGit_Setup_ReadOnlyMode_CarriesIgnoreWithoutConfigFile(t *testing.T) {
 		t.Fatalf("Setup failed: %v", err)
 	}
 
-	data, err := os.ReadFile(filepath.Join(sandboxHome, ".gitignore.safe"))
+	data, err := os.ReadFile(generatedPath(sandboxHome, ".gitignore.safe"))
 	if err != nil {
 		t.Fatalf("global ignore not carried in: %v", err)
 	}
@@ -4014,7 +4029,7 @@ func TestGit_Setup_ReadOnlyMode_CarriesIgnoreWithoutConfigFile(t *testing.T) {
 
 	// The safe config has to exist too, or the copy is mounted with nothing
 	// pointing at it - git's own default location resolves inside the sandbox.
-	safe, err := os.ReadFile(filepath.Join(sandboxHome, ".gitconfig.safe"))
+	safe, err := os.ReadFile(generatedPath(sandboxHome, ".gitconfig.safe"))
 	if err != nil {
 		t.Fatalf("safe gitconfig not generated: %v", err)
 	}
@@ -4040,7 +4055,10 @@ func TestGit_Setup_ReadOnlyMode_RemovesStaleSafeConfig(t *testing.T) {
 
 	isolateGitEnv(t, homeDir)
 	captureNotices(t)
-	safeConfig := filepath.Join(sandboxHome, ".gitconfig.safe")
+	if err := os.MkdirAll(GeneratedDir(sandboxHome), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	safeConfig := generatedPath(sandboxHome, ".gitconfig.safe")
 	writeFile(t, safeConfig, "[user]\n\tname = \"Removed User\"\n")
 
 	g := &Git{}
@@ -4086,7 +4104,7 @@ func TestGit_Setup_ReadOnlyMode_CarriesGlobalIgnore(t *testing.T) {
 		".gitignore.safe":     "*.swp\n",
 		".gitattributes.safe": "*.bin binary\n",
 	} {
-		data, err := os.ReadFile(filepath.Join(sandboxHome, name))
+		data, err := os.ReadFile(generatedPath(sandboxHome, name))
 		if err != nil {
 			t.Fatalf("%s not written: %v", name, err)
 		}
@@ -4095,7 +4113,7 @@ func TestGit_Setup_ReadOnlyMode_CarriesGlobalIgnore(t *testing.T) {
 		}
 	}
 
-	data, err := os.ReadFile(filepath.Join(sandboxHome, ".gitconfig.safe"))
+	data, err := os.ReadFile(generatedPath(sandboxHome, ".gitconfig.safe"))
 	if err != nil {
 		t.Fatalf("safe gitconfig not generated: %v", err)
 	}
@@ -4148,8 +4166,8 @@ func TestGit_Bindings_AuxFiles(t *testing.T) {
 			if !ok {
 				t.Fatalf("no binding for %s", name)
 			}
-			if b.Source != filepath.Join(sandboxHome, name) {
-				t.Errorf("%s: Source = %q, want %q", name, b.Source, filepath.Join(sandboxHome, name))
+			if b.Source != generatedPath(sandboxHome, name) {
+				t.Errorf("%s: Source = %q, want %q", name, b.Source, generatedPath(sandboxHome, name))
 			}
 			if b.Type != MountBind {
 				t.Errorf("%s: Type = %q, want %q - an unset type resolves to an overlay", name, b.Type, MountBind)

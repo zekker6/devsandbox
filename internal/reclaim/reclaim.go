@@ -252,7 +252,7 @@ var catalogue = []Location{
 	{
 		Name:       "run directories",
 		PerSandbox: true,
-		Path:       func(t Target) string { return tools.RunDirRoot(t.SandboxHome) },
+		Path:       func(t Target) string { return tools.HostRunDirRoot(t.SandboxHome) },
 	},
 	// 8. Session overlay dirs: per-session upper and work dirs for concurrent
 	// launches. Swept by the primary launch once it is the sole occupant.
@@ -262,7 +262,7 @@ var catalogue = []Location{
 	{
 		Name:       "session overlay dirs",
 		PerSandbox: true,
-		Path:       func(t Target) string { return sandbox.SessionOverlayDir(t.SandboxHome) },
+		Path:       func(t Target) string { return sandbox.SessionOverlayDir(t.SandboxRoot) },
 	},
 	// 9. Live shared temp: the contents of one sandbox's shared temp directory.
 	// The launch empties it on a cold start and prunes it by age when a sibling

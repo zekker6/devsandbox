@@ -350,3 +350,50 @@ func TestConfigHasWorktree(t *testing.T) {
 		t.Error("HasWorktree() = true when ProjectDir == GitRepoRoot")
 	}
 }
+
+// The sandbox home is writable from inside the sandbox. A symlink planted at
+// one of the directories a launch creates must not make the host create them
+// in the link's target.
+func TestEnsureSandboxDirs_SymlinkInSandboxHome(t *testing.T) {
+	newConfig := func(t *testing.T) *Config {
+		t.Helper()
+		root := filepath.Join(t.TempDir(), "sandbox")
+		cfg := &Config{SandboxRoot: root, SandboxHome: SandboxHomePath(root), ProjectDir: t.TempDir()}
+		if err := os.MkdirAll(cfg.SandboxHome, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		return cfg
+	}
+
+	t.Run("a link that leaves the home is refused", func(t *testing.T) {
+		cfg := newConfig(t)
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(cfg.SandboxHome, ".cache")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := cfg.EnsureSandboxDirs(); err == nil {
+			t.Error("EnsureSandboxDirs followed a symlink out of the sandbox home")
+		}
+		if entries, err := os.ReadDir(outside); err != nil || len(entries) != 0 {
+			t.Errorf("directories were created in the link's target: %v %v", entries, err)
+		}
+	})
+
+	t.Run("a link that stays in the home is followed", func(t *testing.T) {
+		cfg := newConfig(t)
+		if err := os.Mkdir(filepath.Join(cfg.SandboxHome, "caches"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink("caches", filepath.Join(cfg.SandboxHome, ".cache")); err != nil {
+			t.Fatal(err)
+		}
+
+		if err := cfg.EnsureSandboxDirs(); err != nil {
+			t.Fatalf("EnsureSandboxDirs: %v", err)
+		}
+		if _, err := os.Stat(filepath.Join(cfg.SandboxHome, "caches", "go-build")); err != nil {
+			t.Errorf("the Go build cache was not created through the link: %v", err)
+		}
+	})
+}

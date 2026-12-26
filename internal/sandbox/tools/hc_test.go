@@ -109,7 +109,7 @@ func TestHc_StartStartsProxyForListedCommand(t *testing.T) {
 	if h.proxy == nil {
 		t.Fatal("proxy did not start with a listed command")
 	}
-	if _, err := os.Stat(filepath.Join(RunDir(f.sandboxHome), hcProxySocketName)); err != nil {
+	if _, err := os.Stat(filepath.Join(HostRunDir(f.sandboxHome), hcProxySocketName)); err != nil {
 		t.Errorf("proxy socket: %v", err)
 	}
 

@@ -166,7 +166,7 @@ func (h *Herdr) Bindings(homeDir string, sandboxHome string) []Binding {
 	// var already names, reachable under a second path.
 	if h.proxy != nil && sandboxHome != "" {
 		bs = append(bs, Binding{
-			Source: filepath.Join(RunDir(sandboxHome), herdrProxySocketName),
+			Source: filepath.Join(HostRunDir(sandboxHome), herdrProxySocketName),
 			Dest:   herdrDefaultSocketPath(homeDir),
 			// A real bind: a unix socket cannot be reached through an overlay
 			// lower layer, and it must stay writable because connect(2) requires
@@ -226,9 +226,9 @@ func binaryNeedsBind(binPath, homeDir string) bool {
 // about the caller's pane that launchers consult (notably HERDR_WORKSPACE_ID,
 // which revdiff reads from the environment rather than over the API).
 // The exported path must be the one the *sandbox* sees. Start creates the
-// socket under the host-side sandbox home, but that directory is mounted at the
-// user's home path inside the sandbox, so exporting the host path would point
-// the CLI at something that does not exist there.
+// socket under HostRunDir, which RunDirBinding publishes at RunDir inside the
+// sandbox, so exporting the host path would point the CLI at something that
+// does not exist there.
 func (h *Herdr) Environment(homeDir, _ string) []EnvVar {
 	if h.proxy == nil {
 		return nil
@@ -471,7 +471,7 @@ func (h *Herdr) Start(ctx context.Context, homeDir, sandboxHome string) error {
 		cleanupRelocator()
 		return fmt.Errorf("herdr: %w", err)
 	}
-	listenPath := filepath.Join(RunDir(sandboxHome), herdrProxySocketName)
+	listenPath := filepath.Join(HostRunDir(sandboxHome), herdrProxySocketName)
 	if err := checkSocketPath(listenPath); err != nil {
 		cleanupRelocator()
 		return fmt.Errorf("herdr: %w", err)

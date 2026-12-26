@@ -14,7 +14,7 @@ import (
 // using the PID of a process that is certainly alive: this test binary.
 func registerSibling(t *testing.T, sandboxHome string, pid int) {
 	t.Helper()
-	dir := filepath.Join(sandboxHome, runDirName, strconv.Itoa(pid))
+	dir := filepath.Join(HostRunDirRoot(sandboxHome), strconv.Itoa(pid))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -383,8 +383,7 @@ func TestPrepareSharedTmp_RegistersBeforeObserving(t *testing.T) {
 		t.Fatalf("prepareSharedTmp: %v", err)
 	}
 
-	self := filepath.Join(sandboxHome, runDirName, strconv.Itoa(os.Getpid()))
-	if _, err := os.Stat(self); err != nil {
+	if _, err := os.Stat(HostRunDir(sandboxHome)); err != nil {
 		t.Errorf("process did not register its own run dir: %v", err)
 	}
 }
@@ -417,7 +416,7 @@ func TestHasLiveSiblingSession_UncertainAnswerBlocksWipe(t *testing.T) {
 		t.Skip("root bypasses directory permissions")
 	}
 	sandboxHome := t.TempDir()
-	runRoot := filepath.Join(sandboxHome, runDirName)
+	runRoot := HostRunDirRoot(sandboxHome)
 	if err := os.MkdirAll(runRoot, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -496,8 +495,7 @@ func TestPruneSharedTmpStale_NeverEmpties(t *testing.T) {
 			if _, err := os.Stat(dir); err != nil {
 				t.Errorf("the directory itself was removed: %v", err)
 			}
-			self := filepath.Join(sandboxHome, runDirName, strconv.Itoa(os.Getpid()))
-			if _, err := os.Stat(self); !os.IsNotExist(err) {
+			if _, err := os.Stat(HostRunDir(sandboxHome)); !os.IsNotExist(err) {
 				t.Errorf("prune registered itself in the run directory: err=%v", err)
 			}
 		})

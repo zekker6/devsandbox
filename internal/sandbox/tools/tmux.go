@@ -44,7 +44,7 @@ func (t *Tmux) Available(homeDir string) bool {
 }
 
 func (t *Tmux) Bindings(homeDir, sandboxHome string) []Binding {
-	sandboxTmuxConf := filepath.Join(sandboxHome, ".tmux.conf")
+	sandboxTmuxConf := generatedPath(sandboxHome, ".tmux.conf")
 
 	bindings := []Binding{
 		// Tmux plugins (tpm)
@@ -120,7 +120,7 @@ func (t *Tmux) Setup(homeDir, sandboxHome string) error {
 		return nil
 	}
 
-	destPath := filepath.Join(sandboxHome, ".tmux.conf")
+	destPath := generatedPath(sandboxHome, ".tmux.conf")
 
 	indicator := `
 

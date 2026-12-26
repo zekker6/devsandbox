@@ -3,8 +3,6 @@ package tools
 import (
 	"os"
 	"path/filepath"
-
-	"devsandbox/internal/fsutil"
 )
 
 func init() {
@@ -42,7 +40,7 @@ func (p *Powerlevel10k) Available(homeDir string) bool {
 }
 
 func (p *Powerlevel10k) Bindings(homeDir, sandboxHome string) []Binding {
-	sandboxP10k := filepath.Join(sandboxHome, ".p10k.zsh")
+	sandboxP10k := generatedPath(sandboxHome, ".p10k.zsh")
 
 	bindings := []Binding{
 		// Powerlevel10k installation paths
@@ -117,7 +115,7 @@ func (p *Powerlevel10k) Check(homeDir string) CheckResult {
 // Setup implements ToolWithSetup to generate the sandbox-aware p10k config.
 func (p *Powerlevel10k) Setup(homeDir, sandboxHome string) error {
 	p10kConfig := filepath.Join(homeDir, ".p10k.zsh")
-	sandboxP10k := filepath.Join(sandboxHome, ".p10k.zsh")
+	sandboxP10k := generatedPath(sandboxHome, ".p10k.zsh")
 
 	// Check if p10k config exists
 	if _, err := os.Stat(p10kConfig); os.IsNotExist(err) {
@@ -147,11 +145,5 @@ if [[ ! " ${POWERLEVEL9K_LEFT_PROMPT_ELEMENTS[*]} " =~ " devsandbox " ]]; then
   POWERLEVEL9K_LEFT_PROMPT_ELEMENTS=(devsandbox "${POWERLEVEL9K_LEFT_PROMPT_ELEMENTS[@]}")
 fi
 `
-	modified := string(original) + indicator
-
-	// The destination is inside the sandbox home, which is bound read-write
-	// into the sandbox: a previous session can leave a symlink here pointing
-	// at a host file, and os.WriteFile would follow it and truncate that file.
-	// WriteFileAtomic renames a fresh inode over the link instead.
-	return fsutil.WriteFileAtomicIfChanged(sandboxP10k, []byte(modified), 0o644)
+	return writeGenerated(sandboxP10k, []byte(string(original)+indicator))
 }

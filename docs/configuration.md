@@ -860,7 +860,7 @@ Global overlayfs settings control the default mount mode for all tool bindings:
 # Accepted values: "split" (default), "overlay", "tmpoverlay", "readonly", "readwrite"
 #
 # split        - configs → tmpoverlay (discarded on exit); caches/data/state → persistent overlay
-# overlay      - all bindings → persistent overlay (writes saved to sandbox home)
+# overlay      - all bindings → persistent overlay (writes saved in the sandbox's overlay directory)
 # tmpoverlay   - all bindings → tmpoverlay (writes discarded on sandbox exit)
 # readonly     - all bindings → read-only bind mount to host
 # readwrite    - all bindings → read-write bind mount to host

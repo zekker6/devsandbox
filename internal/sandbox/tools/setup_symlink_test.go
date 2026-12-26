@@ -9,11 +9,12 @@ import (
 // TestSetup_DestinationIsSymlink pins that every tool Setup writes through the
 // destination *name*, never through a link found there.
 //
-// sandboxHome is bind-mounted read-write into the sandbox at homeDir, and none
-// of these destinations is shadowed by a binding at its own path, so a session
-// can leave a symlink at one of them pointing at any host file. Following it
+// The generated files used to sit in the sandbox home, where a session could
+// leave a symlink to any host file at one of these names. Following it
 // truncated and overwrote that file on the next launch - the same primitive
 // TestGit_Setup_ReadOnlyMode_RepoConfigDestinationIsSymlink covers for git.
+// They are outside the home now; the write stays a rename all the same.
+// .claude.json is the one that remains in the home, as sandbox state.
 func TestSetup_DestinationIsSymlink(t *testing.T) {
 	tests := []struct {
 		name string
@@ -32,7 +33,7 @@ func TestSetup_DestinationIsSymlink(t *testing.T) {
 				writeFile(t, filepath.Join(homeDir, ".config", "starship.toml"), "[character]\n")
 			},
 			dest: func(sandboxHome string) string {
-				return filepath.Join(sandboxHome, ".config", "starship.toml")
+				return generatedPath(sandboxHome, "starship.toml")
 			},
 		},
 		{
@@ -42,7 +43,7 @@ func TestSetup_DestinationIsSymlink(t *testing.T) {
 				writeFile(t, filepath.Join(homeDir, ".tmux.conf"), "set -g mouse on\n")
 			},
 			dest: func(sandboxHome string) string {
-				return filepath.Join(sandboxHome, ".tmux.conf")
+				return generatedPath(sandboxHome, ".tmux.conf")
 			},
 		},
 		{
@@ -52,19 +53,7 @@ func TestSetup_DestinationIsSymlink(t *testing.T) {
 				writeFile(t, filepath.Join(homeDir, ".p10k.zsh"), "# p10k\n")
 			},
 			dest: func(sandboxHome string) string {
-				return filepath.Join(sandboxHome, ".p10k.zsh")
-			},
-		},
-		{
-			name: "ohmyzsh",
-			tool: func() ToolWithSetup { return &OhMyZsh{} },
-			seed: func(t *testing.T, homeDir string) {
-				if err := os.MkdirAll(filepath.Join(homeDir, ".oh-my-zsh"), 0o755); err != nil {
-					t.Fatal(err)
-				}
-			},
-			dest: func(sandboxHome string) string {
-				return filepath.Join(sandboxHome, ".oh-my-zsh-custom", "plugins", "devsandbox", "devsandbox.plugin.zsh")
+				return generatedPath(sandboxHome, ".p10k.zsh")
 			},
 		},
 		{
@@ -83,7 +72,7 @@ func TestSetup_DestinationIsSymlink(t *testing.T) {
 			tool: func() ToolWithSetup { return &Portal{notifications: true} },
 			seed: func(t *testing.T, homeDir string) {},
 			dest: func(sandboxHome string) string {
-				return filepath.Join(sandboxHome, ".flatpak-info")
+				return generatedPath(sandboxHome, ".flatpak-info")
 			},
 		},
 	}

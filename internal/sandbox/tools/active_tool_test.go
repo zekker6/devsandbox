@@ -92,7 +92,7 @@ func TestActiveToolsRunner_PropagatesLaunchedAgent(t *testing.T) {
 
 	start, cleanup := NewActiveToolsRunner(ActiveToolsConfig{
 		HomeDir:       t.TempDir(),
-		SandboxHome:   shortSocketDir(t),
+		SandboxHome:   shortSandboxHome(t),
 		ProjectDir:    "/work/proj",
 		LaunchedAgent: "claude",
 	}, nil)

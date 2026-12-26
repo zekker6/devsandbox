@@ -234,8 +234,8 @@ func bindingWritesHost(b Binding, mountMode string) bool {
 // fall behind a binding the tool grows later.
 //
 // Only readwrite mode contributes: readonly mode pins every path it mounts to a
-// read-only bind or points it at a generated copy under the sandbox home, which
-// is denied already. The mount mode matters just as much as the git mode, since
+// read-only bind or points it at a generated copy in GeneratedDir, which the
+// sandbox cannot write. The mount mode matters just as much as the git mode, since
 // mount_mode = "readonly" turns the whole set read-only.
 func (g *Git) sandboxWritableRoots(homeDir string) []string {
 	if g.mode != GitModeReadWrite {
@@ -258,7 +258,7 @@ func (g *Git) sandboxWritableRoots(homeDir string) []string {
 
 // readOnlyBindings returns bindings for readonly mode (safe gitconfig + read-only .git).
 func (g *Git) readOnlyBindings(homeDir, sandboxHome string) []Binding {
-	safeGitconfig := filepath.Join(sandboxHome, ".gitconfig.safe")
+	safeGitconfig := generatedPath(sandboxHome, ".gitconfig.safe")
 
 	bindings := []Binding{
 		{
@@ -281,7 +281,7 @@ func (g *Git) readOnlyBindings(homeDir, sandboxHome string) []Binding {
 	// policy.
 	for _, f := range gitAuxFiles {
 		bindings = append(bindings, Binding{
-			Source:           filepath.Join(sandboxHome, f.safeName),
+			Source:           generatedPath(sandboxHome, f.safeName),
 			Dest:             filepath.Join(homeDir, f.safeName),
 			HomeRelativeDest: true,
 			Type:             MountBind,
@@ -324,7 +324,7 @@ func (g *Git) readOnlyBindings(homeDir, sandboxHome string) []Binding {
 			gitConfig := filepath.Join(gitDir, "config")
 			if info, err := os.Stat(gitConfig); err == nil && info.Mode().IsRegular() {
 				bindings = append(bindings, Binding{
-					Source:   filepath.Join(sandboxHome, ".git-config.safe"),
+					Source:   generatedPath(sandboxHome, ".git-config.safe"),
 					Dest:     gitConfig,
 					Type:     MountBind,
 					ReadOnly: true,
@@ -454,6 +454,10 @@ func (g *Git) Setup(homeDir, sandboxHome string) error {
 
 	if g.mode == GitModeReadWrite {
 		return g.setupReadWriteRefs(homeDir, sandboxHome)
+	}
+
+	if err := os.MkdirAll(GeneratedDir(sandboxHome), 0o755); err != nil {
+		return err
 	}
 
 	if err := g.setupUserGitconfig(homeDir, sandboxHome); err != nil {
@@ -645,7 +649,7 @@ func (g *Git) setupUserGitconfig(homeDir, sandboxHome string) error {
 	// the fallback path can carry just as well as the resolver.
 	g.copyAuxFiles(values, origins, homeDir, sandboxHome)
 
-	safePath := filepath.Join(sandboxHome, ".gitconfig.safe")
+	safePath := generatedPath(sandboxHome, ".gitconfig.safe")
 	if !hasSafeConfigValues(values) {
 		// Nothing survives the allowlist. Drop any copy an earlier launch left
 		// behind rather than keeping a config the host no longer has: the
@@ -855,7 +859,7 @@ func (g *Git) setupRepoGitconfig(sandboxHome string) error {
 	}
 
 	repoConfigPath := filepath.Join(src, ".git", "config")
-	safeRepoConfigPath := filepath.Join(sandboxHome, ".git-config.safe")
+	safeRepoConfigPath := generatedPath(sandboxHome, ".git-config.safe")
 
 	srcInfo, err := os.Stat(repoConfigPath)
 	if err != nil || !srcInfo.Mode().IsRegular() {
@@ -863,14 +867,11 @@ func (g *Git) setupRepoGitconfig(sandboxHome string) error {
 	}
 
 	// Regenerated on every launch, and never stat'd at the destination first.
-	// sandboxHome is bind-mounted read-write into the sandbox at homeDir, so the
-	// destination is a path the sandbox itself can replace with a symlink; an
-	// os.Stat there follows it, and so did the os.WriteFile that used to run
-	// when the mtime comparison came out the other way - handing the sandbox an
-	// arbitrary host file to have truncated and overwritten, or (when the
-	// comparison short-circuited) mounted into the sandbox at .git/config.
-	// generateSafeRepoConfig writes through a temp file and a rename, which
-	// replaces such a link rather than following it.
+	// The destination used to sit in the sandbox home, where the sandbox could
+	// replace it with a symlink that an os.Stat or an os.WriteFile then
+	// followed, onto a host file. It is in GeneratedDir now, which the sandbox
+	// cannot write, and generateSafeRepoConfig still writes through a temp
+	// file and a rename.
 	return generateSafeRepoConfig(repoConfigPath, safeRepoConfigPath)
 }
 
@@ -1234,7 +1235,7 @@ func hostGitXDGDir(homeDir string) string {
 	return filepath.Join(homeDir, ".config", "git")
 }
 
-// copyAuxFiles copies each file-valued key's target into sandboxHome and
+// copyAuxFiles copies each file-valued key's target into GeneratedDir and
 // rewrites its value in values to the ~/-relative path the copy will have in
 // the sandbox.
 // A key whose file was not copied is deleted from values, so the caller can
@@ -1250,7 +1251,7 @@ func (g *Git) copyAuxFiles(values, origins map[string]string, homeDir, sandboxHo
 			// tests whether the source exists, so a copy left by an earlier
 			// launch would stay mounted inside the sandbox after the setting
 			// that produced it is gone.
-			if err := removeStale(filepath.Join(sandboxHome, f.safeName)); err != nil {
+			if err := removeStale(generatedPath(sandboxHome, f.safeName)); err != nil {
 				notice.Alert("git: could not remove the stale %s copy from a previous launch (%v)", f.safeName, err)
 			}
 			continue
@@ -1452,7 +1453,7 @@ func (g *Git) copyAuxFile(f gitAuxFile, values, origins map[string]string, homeD
 		return "", false
 	}
 
-	if err := fsutil.WriteFileAtomicIfChanged(filepath.Join(sandboxHome, f.safeName), data, 0o644); err != nil {
+	if err := writeGenerated(generatedPath(sandboxHome, f.safeName), data); err != nil {
 		// devsandbox's own failure, not a mistake in the user's config, so it
 		// is reported whether the key was configured or defaulted.
 		notice.Alert("git: could not copy %s into the sandbox (%v); the sandbox will not see it", src, err)

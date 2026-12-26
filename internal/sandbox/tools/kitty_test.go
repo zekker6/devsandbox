@@ -26,6 +26,18 @@ func shortSocketDir(t *testing.T) string {
 	return dir
 }
 
+// shortSandboxHome returns a sandbox home below its own short root. The host
+// run directory sits beside the sandbox home, so a home created directly in
+// /tmp would share /tmp/run with every other test.
+func shortSandboxHome(t *testing.T) string {
+	t.Helper()
+	home := filepath.Join(shortSocketDir(t), "home")
+	if err := os.MkdirAll(home, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
 // fakeKittyConsumer is a Tool that declares CapLaunchOverlay so we can test
 // aggregation without depending on the real revdiff tool.
 type fakeKittyConsumer struct{}
@@ -145,8 +157,8 @@ func TestKitty_AggregateAndStart_StartsProxyWhenConsumerPresent(t *testing.T) {
 	k := &Kitty{}
 	k.Configure(GlobalConfig{}, nil)
 
-	// sandboxHome must also be short: kitty's proxy listens under <sandboxHome>.
-	sandboxHome := shortSocketDir(t)
+	// sandboxHome must also be short: kitty's proxy listens beside it.
+	sandboxHome := shortSandboxHome(t)
 	if err := k.Start(context.Background(), sandboxHome, sandboxHome); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
@@ -155,7 +167,7 @@ func TestKitty_AggregateAndStart_StartsProxyWhenConsumerPresent(t *testing.T) {
 	if k.proxy == nil {
 		t.Fatal("expected proxy to be started when consumer present")
 	}
-	expected := filepath.Join(RunDir(sandboxHome), kittyProxySocketName)
+	expected := filepath.Join(HostRunDir(sandboxHome), kittyProxySocketName)
 	if _, err := os.Stat(expected); err != nil {
 		t.Errorf("proxy socket not created: %v", err)
 	}
@@ -167,9 +179,9 @@ func TestKitty_AggregateAndStart_StartsProxyWhenConsumerPresent(t *testing.T) {
 			listen = e.Value
 		}
 	}
-	wantPrefix := "unix:" + expected
-	if listen != wantPrefix {
-		t.Errorf("KITTY_LISTEN_ON = %q, want %q", listen, wantPrefix)
+	want := "unix:" + filepath.Join(RunDir(sandboxHome), kittyProxySocketName)
+	if listen != want {
+		t.Errorf("KITTY_LISTEN_ON = %q, want %q", listen, want)
 	}
 }
 
@@ -192,14 +204,14 @@ func TestKitty_SocketPath_IsProcessScoped(t *testing.T) {
 	k := &Kitty{}
 	k.Configure(GlobalConfig{}, nil)
 
-	sandboxHome := shortSocketDir(t)
+	sandboxHome := shortSandboxHome(t)
 	if err := k.Start(context.Background(), sandboxHome, sandboxHome); err != nil {
 		t.Fatalf("Start: %v", err)
 	}
 	defer func() { _ = k.Stop() }()
 
 	// A concurrent session's socket, in its own run dir under the same home.
-	peerDir := filepath.Join(sandboxHome, runDirName, "1")
+	peerDir := filepath.Join(HostRunDirRoot(sandboxHome), "1")
 	if err := os.MkdirAll(peerDir, 0o700); err != nil {
 		t.Fatal(err)
 	}

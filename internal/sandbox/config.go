@@ -261,20 +261,31 @@ func ResolveSandboxRoot(baseDir, projectDir string) (string, error) {
 }
 
 func (c *Config) EnsureSandboxDirs() error {
+	if err := os.MkdirAll(c.SandboxHome, 0o755); err != nil {
+		return err
+	}
+	// The home is writable from inside the sandbox, so a path below it may be
+	// a symlink the last session planted. os.Root refuses one that leaves the
+	// home; os.MkdirAll would create the directories in its target.
+	home, err := os.OpenRoot(c.SandboxHome)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = home.Close() }()
+
 	dirs := []string{
-		c.SandboxHome,
-		filepath.Join(c.SandboxHome, ".config"),
-		filepath.Join(c.SandboxHome, ".cache"),
-		filepath.Join(c.SandboxHome, ".cache", "go-build"), // Go build cache (isolated)
-		filepath.Join(c.SandboxHome, ".cache", "go-mod"),   // Go module cache (isolated)
-		filepath.Join(c.SandboxHome, ".local", "share"),
-		filepath.Join(c.SandboxHome, ".local", "state"),
-		filepath.Join(c.SandboxHome, "go"), // GOPATH (isolated)
+		".config",
+		".cache",
+		filepath.Join(".cache", "go-build"), // Go build cache (isolated)
+		filepath.Join(".cache", "go-mod"),   // Go module cache (isolated)
+		filepath.Join(".local", "share"),
+		filepath.Join(".local", "state"),
+		"go", // GOPATH (isolated)
 	}
 
 	for _, dir := range dirs {
-		if err := os.MkdirAll(dir, 0o755); err != nil {
-			return err
+		if err := home.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("create %s: %w", filepath.Join(c.SandboxHome, dir), err)
 		}
 	}
 

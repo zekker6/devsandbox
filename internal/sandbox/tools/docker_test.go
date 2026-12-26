@@ -98,8 +98,8 @@ func TestDocker_Environment_Enabled(t *testing.T) {
 		t.Errorf("expected DOCKER_HOST, got %q", env[0].Name)
 	}
 
-	// Socket path is under homeDir, where sandboxHome is mounted inside the
-	// sandbox, and mirrors the host-side path under sandboxHome.
+	// Socket path is under RunDir(homeDir), where RunDirBinding publishes the
+	// host run directory inside the sandbox, and mirrors the host-side path.
 	expected := "unix://" + filepath.Join(RunDir(homeDir), "docker.sock")
 	if env[0].Value != expected {
 		t.Errorf("expected %q, got %q", expected, env[0].Value)
@@ -107,8 +107,9 @@ func TestDocker_Environment_Enabled(t *testing.T) {
 
 	hostPath := d.socketPath(sandboxHome)
 	sandboxPath := strings.TrimPrefix(env[0].Value, "unix://")
-	if rel := strings.TrimPrefix(hostPath, sandboxHome); rel != strings.TrimPrefix(sandboxPath, homeDir) {
-		t.Errorf("socket path %q under sandbox home does not mirror %q under home dir", hostPath, sandboxPath)
+	binding := RunDirBinding(homeDir, sandboxHome)
+	if rel := strings.TrimPrefix(hostPath, binding.Source); rel != strings.TrimPrefix(sandboxPath, binding.Dest) {
+		t.Errorf("socket path %q under the host run directory does not mirror %q under its mount", hostPath, sandboxPath)
 	}
 }
 

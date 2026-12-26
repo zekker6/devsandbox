@@ -1087,6 +1087,15 @@ func (d *DockerIsolator) BuildDocker(ctx context.Context, cfg *Config) (*DockerB
 
 	containerName := d.containerName(cfg.ProjectDir)
 
+	// The run directory mount needs its source and its mount point before
+	// every start, a kept container's included: the engine creates a missing
+	// one itself, owned by root.
+	if d.runDirMount(cfg) != "" {
+		if err := tools.PrepareRunDirMount(cfg.SandboxHome); err != nil {
+			return nil, err
+		}
+	}
+
 	// When KeepContainer is enabled, check if an existing container can be
 	// reused before paying the cost of an image build.
 	if d.config.KeepContainer {
@@ -1460,6 +1469,10 @@ func (d *DockerIsolator) buildCommonArgs(cfg *Config) ([]string, error) {
 	} else {
 		// Bind mount on Linux for consistency with bwrap
 		args = append(args, "-v", cfg.SandboxHome+":/home/sandboxuser")
+	}
+
+	if mount := d.runDirMount(cfg); mount != "" {
+		args = append(args, "-v", mount)
 	}
 
 	// Tool bindings (nvim, mise, git, starship, etc.)
@@ -1903,6 +1916,18 @@ func (d *DockerIsolator) sandboxVolumeName(sandboxHome string) string {
 // containerHome is the home directory inside the Docker container.
 const containerHome = "/home/sandboxuser"
 
+// runDirMount returns the -v value that publishes the host socket directories
+// read-only in the container home. It is empty when the socket relay carries
+// the sockets: the relay listens in that same guest directory, and a read-only
+// mount there would stop it from creating them.
+func (d *DockerIsolator) runDirMount(cfg *Config) string {
+	if d.relaySockets {
+		return ""
+	}
+	b := tools.RunDirBinding(containerHome, cfg.SandboxHome)
+	return b.Source + ":" + b.Dest + ":ro"
+}
+
 // GuestHomeFor reports where the sandbox sees its home on the given backend,
 // or "" when that is the host home path (bwrap). Tools that validate a path
 // the sandbox reports take it through tools.GlobalConfig.GuestHome.
@@ -2324,10 +2349,14 @@ func (d *DockerIsolator) configHash(cfg *Config) string {
 	// OPENCODE_CONFIG_DIR - each name the directory their tool binds, so a
 	// change to one moves the mount set hashed here; everything else derives
 	// from the home/sandbox paths and the tool config already hashed above.
+	// A container kept from before the socket directories left the sandbox
+	// home has no mount for them, and would never see a new session's sockets.
+	_, _ = fmt.Fprintf(h, "rundir=%s\n", d.runDirMount(cfg))
+
 	toolMounts, _, overlayManifest := d.getToolBindings(cfg)
 	for _, m := range toolMounts {
 		_, _ = fmt.Fprintf(h, "toolmount=%s\n", m)
-		if digest, ok := generatedMountDigest(m, cfg.SandboxHome); ok {
+		if digest, ok := generatedMountDigest(m, tools.GeneratedDir(cfg.SandboxHome)); ok {
 			_, _ = fmt.Fprintf(h, "toolfile=%s\n", digest)
 		}
 	}
@@ -2347,8 +2376,8 @@ func (d *DockerIsolator) configHash(cfg *Config) string {
 }
 
 // generatedMountDigest returns a content digest for a tool mount whose source
-// is a file devsandbox generated under the sandbox home, and false for every
-// other mount.
+// is a file devsandbox generated under generatedDir (tools.GeneratedDir), and
+// false for every other mount.
 //
 // The mount string alone does not cover these. The git tool rewrites
 // .gitconfig.safe, .gitignore.safe, .gitattributes.safe and .git-config.safe on
@@ -2360,19 +2389,19 @@ func (d *DockerIsolator) configHash(cfg *Config) string {
 // when the container was first made. Hashing the bytes makes that a config
 // change like any other, so the container is recreated.
 //
-// Only sources under the sandbox home are read, because those are the files
+// Only sources under generatedDir are read, because those are the files
 // devsandbox itself produced from host state during this launch, and all of
 // them are small. A host file bound directly is left alone: it is the user's
 // own, an in-place rewrite is visible through the bind mount already, and
 // hashing them would recreate the container on any unrelated dotfile edit.
-func generatedMountDigest(mount, sandboxHome string) (string, bool) {
-	if sandboxHome == "" {
+func generatedMountDigest(mount, generatedDir string) (string, bool) {
+	if generatedDir == "" {
 		return "", false
 	}
 	// Same split Docker itself applies to a -v argument: everything up to the
 	// first colon is the host source.
 	src, _, ok := strings.Cut(mount, ":")
-	if !ok || !strings.HasPrefix(src, sandboxHome+string(filepath.Separator)) {
+	if !ok || !strings.HasPrefix(src, generatedDir+string(filepath.Separator)) {
 		return "", false
 	}
 	info, err := os.Stat(src)

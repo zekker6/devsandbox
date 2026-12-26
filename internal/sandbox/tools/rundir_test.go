@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -25,10 +26,13 @@ func reapedPID(t *testing.T) int {
 }
 
 func TestRunDir_IsScopedToProcess(t *testing.T) {
-	got := RunDir("/sandbox/home")
-	want := filepath.Join("/sandbox/home", runDirName, strconv.Itoa(os.Getpid()))
-	if got != want {
-		t.Errorf("runDir = %q, want %q", got, want)
+	pid := strconv.Itoa(os.Getpid())
+	if got, want := RunDir("/home/user"), filepath.Join("/home/user", ".run", pid); got != want {
+		t.Errorf("RunDir = %q, want %q", got, want)
+	}
+	// The host directory is beside the sandbox home, never inside it.
+	if got, want := HostRunDir("/sandbox/home"), filepath.Join("/sandbox", "run", pid); got != want {
+		t.Errorf("HostRunDir = %q, want %q", got, want)
 	}
 }
 
@@ -39,8 +43,8 @@ func TestEnsureRunDir(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ensureRunDir failed: %v", err)
 	}
-	if dir != RunDir(sandboxHome) {
-		t.Errorf("ensureRunDir = %q, want %q", dir, RunDir(sandboxHome))
+	if dir != HostRunDir(sandboxHome) {
+		t.Errorf("ensureRunDir = %q, want %q", dir, HostRunDir(sandboxHome))
 	}
 	info, err := os.Stat(dir)
 	if err != nil {
@@ -58,7 +62,7 @@ func TestEnsureRunDir(t *testing.T) {
 
 func TestCleanupStaleRunDirs(t *testing.T) {
 	sandboxHome := t.TempDir()
-	root := filepath.Join(sandboxHome, runDirName)
+	root := HostRunDirRoot(sandboxHome)
 
 	dead := strconv.Itoa(reapedPID(t))
 	live := strconv.Itoa(os.Getppid())
@@ -132,9 +136,10 @@ func TestCheckSocketPath(t *testing.T) {
 	}
 }
 
-// .run/ is sandbox-writable, and kill(2) reads pid 0 as this process group and
-// a negative pid as a process group id. A directory planted under either name
-// must be swept as stale, never handed to the probe.
+// The run directory in the sandbox home was sandbox-writable, and kill(2) reads
+// pid 0 as this process group and a negative pid as a process group id. A
+// directory planted under either name must be swept as stale, never handed to
+// the probe.
 func TestCleanupStaleRunDirs_NonPositiveNamesAreStale(t *testing.T) {
 	sandboxHome := t.TempDir()
 	root := filepath.Join(sandboxHome, runDirName)
@@ -155,6 +160,167 @@ func TestCleanupStaleRunDirs_NonPositiveNamesAreStale(t *testing.T) {
 	for _, name := range planted {
 		if _, err := os.Stat(filepath.Join(root, name)); err == nil {
 			t.Errorf("dir %q survived, want it removed as stale", name)
+		}
+	}
+}
+
+func TestPrepareRunDirMount(t *testing.T) {
+	tests := []struct {
+		name string
+		// plant puts something at <sandboxHome>/.run before the call.
+		plant func(t *testing.T, mountPoint, outside string)
+		// keeps names an entry below the mount point that must survive.
+		keeps string
+	}{
+		{name: "missing"},
+		{
+			// Another session may have its mount on this directory, and
+			// removing it would detach that mount.
+			name: "directory is kept",
+			plant: func(t *testing.T, mountPoint, _ string) {
+				if err := os.MkdirAll(filepath.Join(mountPoint, "kept"), 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			keeps: "kept",
+		},
+		{
+			name: "symlink is replaced",
+			plant: func(t *testing.T, mountPoint, outside string) {
+				if err := os.Symlink(outside, mountPoint); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "file is replaced",
+			plant: func(t *testing.T, mountPoint, _ string) {
+				if err := os.WriteFile(mountPoint, nil, 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			sandboxHome := filepath.Join(t.TempDir(), "home")
+			if err := os.MkdirAll(sandboxHome, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			outside := t.TempDir()
+			victim := filepath.Join(outside, "victim")
+			if err := os.WriteFile(victim, []byte("host data"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			mountPoint := filepath.Join(sandboxHome, runDirName)
+			if tt.plant != nil {
+				tt.plant(t, mountPoint, outside)
+			}
+
+			if err := PrepareRunDirMount(sandboxHome); err != nil {
+				t.Fatalf("PrepareRunDirMount: %v", err)
+			}
+
+			for _, dir := range []string{mountPoint, HostRunDirRoot(sandboxHome)} {
+				if fi, err := os.Lstat(dir); err != nil || !fi.IsDir() {
+					t.Errorf("%s is not a directory: %v", dir, err)
+				}
+			}
+			if tt.keeps != "" {
+				if _, err := os.Stat(filepath.Join(mountPoint, tt.keeps)); err != nil {
+					t.Errorf("existing directory was replaced: %v", err)
+				}
+			}
+			if _, err := os.Stat(victim); err != nil {
+				t.Errorf("symlink target was touched: %v", err)
+			}
+		})
+	}
+}
+
+// Versions before the move out of the sandbox home kept the run directories in
+// it. A session one of them started is still registered there after an upgrade.
+func TestRunDirs_LegacyLocationInSandboxHome(t *testing.T) {
+	sandboxHome := filepath.Join(t.TempDir(), "home")
+	legacy := filepath.Join(sandboxHome, runDirName)
+	dead := filepath.Join(legacy, strconv.Itoa(reapedPID(t)))
+	live := filepath.Join(legacy, strconv.Itoa(os.Getppid()))
+	for _, dir := range []string{dead, live} {
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if !hasLiveSiblingSession(sandboxHome) {
+		t.Error("a live session registered in the sandbox home was not detected")
+	}
+
+	removed, err := cleanupStaleRunDirs(sandboxHome)
+	if err != nil {
+		t.Fatalf("cleanupStaleRunDirs: %v", err)
+	}
+	if removed != 1 {
+		t.Errorf("removed = %d, want 1", removed)
+	}
+	if _, err := os.Stat(dead); !os.IsNotExist(err) {
+		t.Errorf("dead session's directory survived: %v", err)
+	}
+	if _, err := os.Stat(live); err != nil {
+		t.Errorf("live session's directory was removed: %v", err)
+	}
+}
+
+// The legacy location was writable from inside the sandbox. A symlink planted
+// there must not turn the sweep into a recursive delete of its target.
+func TestCleanupStaleRunDirs_DoesNotFollowSymlinkOutOfSandboxHome(t *testing.T) {
+	deadPID := strconv.Itoa(reapedPID(t))
+
+	sandboxHome := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(sandboxHome, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	// A directory named like a dead pid, as the sweep looks for.
+	outside := t.TempDir()
+	victim := filepath.Join(outside, deadPID, "data")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(sandboxHome, runDirName)); err != nil {
+		t.Fatal(err)
+	}
+
+	// The error is the caller's to log; what matters is the target.
+	_, _ = cleanupStaleRunDirs(sandboxHome)
+
+	if _, err := os.Stat(victim); err != nil {
+		t.Errorf("sweep deleted through the symlink: %v", err)
+	}
+}
+
+// Two launches of one project that start together both find no mount point
+// and both create it. The one that loses must not fail its launch.
+func TestPrepareRunDirMount_ConcurrentLaunches(t *testing.T) {
+	sandboxHome := filepath.Join(t.TempDir(), "home")
+	if err := os.MkdirAll(sandboxHome, 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	const launches = 16
+	errs := make([]error, launches)
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for i := range launches {
+		wg.Go(func() {
+			<-start
+			errs[i] = PrepareRunDirMount(sandboxHome)
+		})
+	}
+	close(start)
+	wg.Wait()
+
+	for i, err := range errs {
+		if err != nil {
+			t.Errorf("launch %d: %v", i, err)
 		}
 	}
 }

@@ -225,7 +225,7 @@ func TestTailWriter_KeepsLastBytes(t *testing.T) {
 
 func listenProbeSocket(t *testing.T, sandboxHome string) string {
 	t.Helper()
-	dir := tools.RunDir(sandboxHome)
+	dir := tools.HostRunDir(sandboxHome)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -293,7 +293,7 @@ func TestRelaySocketsFor_MapsGuestPathsToContainerHome(t *testing.T) {
 	guestRun := tools.RunDir(containerHome)
 	want := relaySocketSpec{
 		Name:       "probe.sock",
-		HostPath:   filepath.Join(tools.RunDir(cfg.SandboxHome), "probe.sock"),
+		HostPath:   filepath.Join(tools.HostRunDir(cfg.SandboxHome), "probe.sock"),
 		GuestPaths: []string{filepath.Join(guestRun, "probe.sock"), containerHome + "/.config/probe/probe.sock"},
 	}
 	idx := slices.IndexFunc(got, func(s relaySocketSpec) bool { return s.Name == "probe.sock" })
@@ -495,5 +495,39 @@ func TestGuestHomeFor(t *testing.T) {
 	}
 	if got := GuestHomeFor(sandbox.IsolationBwrap); got != "" {
 		t.Errorf("bwrap = %q, want empty: the home is bound at the host path", got)
+	}
+}
+
+// The host socket directories reach the container through one read-only
+// mount. A relay backend listens in that guest directory itself, so it gets
+// none.
+func TestBuildCommonArgs_RunDirMount(t *testing.T) {
+	sandboxHome := filepath.Join(t.TempDir(), "home")
+	cfg := &Config{HomeDir: t.TempDir(), SandboxHome: sandboxHome, ProjectDir: t.TempDir(), Shell: "bash"}
+	mount := tools.HostRunDirRoot(sandboxHome) + ":" + containerHome + "/.run:ro"
+
+	hashes := map[bool]string{}
+	for _, relaying := range []bool{false, true} {
+		iso := NewDockerIsolator(DockerConfig{})
+		iso.imageTag = "test:latest"
+		iso.relaySockets = relaying
+		args, err := iso.buildCommonArgs(cfg)
+		if err != nil {
+			t.Fatalf("relaying=%v: buildCommonArgs: %v", relaying, err)
+		}
+		has := false
+		for i, arg := range args[:len(args)-1] {
+			if arg == "-v" && args[i+1] == mount {
+				has = true
+			}
+		}
+		if has == relaying {
+			t.Errorf("relaying=%v: run directory mount present=%v", relaying, has)
+		}
+		hashes[relaying] = iso.configHash(cfg)
+	}
+	// A kept container created without the mount must be recreated.
+	if hashes[false] == hashes[true] {
+		t.Error("the run directory mount does not change the container config hash")
 	}
 }

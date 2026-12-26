@@ -83,9 +83,9 @@ func TestRegistry_NoWritableBindUnderHostHome(t *testing.T) {
 		// Unix sockets cannot be reached through an overlay, and the bind is
 		// opt-in via [tools.zellij] enabled and only inside a zellij session.
 		zellijSocketDir: "zellij socket directory",
-		// devsandbox's own filtered proxy socket under the sandbox home, which
-		// connect(2) needs write permission on.
-		filepath.Join(RunDir(sandboxHome), herdrProxySocketName): "herdr proxy socket",
+		// devsandbox's own filtered proxy socket in the host run directory,
+		// which connect(2) needs write permission on.
+		filepath.Join(HostRunDir(sandboxHome), herdrProxySocketName): "herdr proxy socket",
 	}
 	// Per-tool settings that reach the widest writable set: zellij binds
 	// nothing until enabled, and readwrite is git's most permissive mode.
@@ -168,4 +168,114 @@ func underDir(dir, path string) bool {
 		return false
 	}
 	return rel == "." || (rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator)))
+}
+
+// TestRegistry_NoBindSourceInSandboxHome scans every tool for a binding whose
+// source is inside the sandbox home.
+//
+// The home is writable from inside the sandbox, so a source there is a path
+// the sandbox can replace with a symlink to a host file. A launch whose Setup
+// does not rewrite the source then mounts that file into the sandbox. Files
+// devsandbox generates for a binding belong in GeneratedDir, and sockets in
+// HostRunDir.
+func TestRegistry_NoBindSourceInSandboxHome(t *testing.T) {
+	tmp := t.TempDir()
+	homeDir := filepath.Join(tmp, "home")
+	sandboxHome := filepath.Join(homeDir, ".local", "share", "devsandbox", "project-0123abcd", "home")
+	projectDir := filepath.Join(tmp, "project")
+	for _, d := range []string{
+		sandboxHome, projectDir,
+		// Host state that makes each Setup reach its write.
+		filepath.Join(homeDir, ".config"),
+		filepath.Join(homeDir, ".tmux", "plugins"),
+	} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	isolateGitEnv(t, homeDir)
+	t.Setenv("CLAUDE_CONFIG_DIR", "")
+	t.Setenv("HERDR_ENV", "1")
+	writeFile(t, filepath.Join(homeDir, ".gitconfig"), "[user]\n\tname = Test\n\temail = test@example.com\n")
+	writeFile(t, filepath.Join(homeDir, ".config", "starship.toml"), "[character]\n")
+	writeFile(t, filepath.Join(homeDir, ".p10k.zsh"), "# p10k\n")
+
+	// What an earlier session could have left where the generated files used
+	// to be. The host has no ~/.tmux.conf, so tmux's Setup writes nothing and
+	// its binding must not fall back to this one.
+	victim := filepath.Join(tmp, "victim")
+	writeFile(t, victim, "host file the sandbox must not reach\n")
+	for _, name := range []string{".tmux.conf", ".p10k.zsh", ".gitconfig.safe", ".git-config.safe", ".flatpak-info", ".oh-my-zsh-custom"} {
+		if err := os.Symlink(victim, filepath.Join(sandboxHome, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	global := GlobalConfig{HomeDir: homeDir, ProjectDir: projectDir, DefaultMountMode: "split"}
+	checked := 0
+	for _, tool := range All() {
+		if configurable, ok := tool.(ToolWithConfig); ok {
+			configurable.Configure(global, nil)
+			t.Cleanup(func() { configurable.Configure(GlobalConfig{}, nil) })
+		}
+		if h, ok := tool.(*Herdr); ok {
+			saved := h.proxy
+			h.proxy = &herdrproxy.Proxy{}
+			t.Cleanup(func() { h.proxy = saved })
+		}
+		if setup, ok := tool.(ToolWithSetup); ok {
+			if err := setup.Setup(homeDir, sandboxHome); err != nil {
+				t.Fatalf("tool %s setup: %v", tool.Name(), err)
+			}
+		}
+
+		bindings := tool.Bindings(homeDir, sandboxHome)
+		if _, ok := tool.(ToolWithSharedTmp); ok {
+			bindings = append(bindings, SharedTmpBinding(homeDir, sandboxHome)...)
+		}
+		for _, b := range bindings {
+			checked++
+			if underDir(sandboxHome, b.Source) {
+				t.Errorf("tool %s binds %s (dest %q) from inside the sandbox home", tool.Name(), b.Source, b.Dest)
+			}
+		}
+	}
+	if checked == 0 {
+		t.Fatal("no binding was checked: the fixture no longer reaches the registry")
+	}
+
+	// The fixture has to reach the generated files, or the scan above proves
+	// nothing about them.
+	for _, name := range []string{".gitconfig.safe", "starship.toml", ".p10k.zsh", ".flatpak-info"} {
+		if _, err := os.Stat(generatedPath(sandboxHome, name)); err != nil {
+			t.Errorf("Setup did not generate %s: %v", name, err)
+		}
+	}
+	if got, err := os.ReadFile(victim); err != nil || string(got) != "host file the sandbox must not reach\n" {
+		t.Errorf("the host file was written through a symlink: content = %q, err = %v", got, err)
+	}
+}
+
+// The oh-my-zsh tool used to generate a plugin at launch. It built a copy of the
+// custom directory out of symlinks to the host's entries and created the plugin
+// directory through the "plugins" link, which is the host's real directory. The
+// indicator comes from ShellInit now, so a launch writes nothing and mounts
+// nothing below ~/.oh-my-zsh.
+func TestOhMyZsh_WritesAndMountsNothingOfItsOwn(t *testing.T) {
+	homeDir := t.TempDir()
+	sandboxHome := filepath.Join(t.TempDir(), "home")
+
+	var tool Tool = &OhMyZsh{}
+	if _, ok := tool.(ToolWithSetup); ok {
+		t.Error("oh-my-zsh has a Setup again: it must not write at launch")
+	}
+
+	omzDir := filepath.Join(homeDir, ".oh-my-zsh")
+	bindings := tool.Bindings(homeDir, sandboxHome)
+	if len(bindings) != 1 || bindings[0].Source != omzDir || bindings[0].Dest != "" {
+		t.Errorf("bindings = %+v, want only %s", bindings, omzDir)
+	}
+	if tool.ShellInit("zsh") == "" {
+		t.Error("the sandbox indicator is gone from the zsh init")
+	}
 }

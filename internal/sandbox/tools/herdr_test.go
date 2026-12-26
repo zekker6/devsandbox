@@ -613,7 +613,7 @@ func TestHerdr_BindingsExposeProxyAtDefaultPath(t *testing.T) {
 	if sock.Dest != wantDest {
 		t.Errorf("dest = %q, want %q (the path herdr's client derives on its own)", sock.Dest, wantDest)
 	}
-	wantSrc := filepath.Join(RunDir(sandboxHome), herdrProxySocketName)
+	wantSrc := filepath.Join(HostRunDir(sandboxHome), herdrProxySocketName)
 	if sock.Source != wantSrc {
 		t.Errorf("source = %q, want the proxy socket %q", sock.Source, wantSrc)
 	}
@@ -830,7 +830,7 @@ func startHerdrWithHostSocket(t *testing.T) (homeDir, sandboxHome string) {
 	t.Cleanup(func() { _ = l.Close() })
 
 	t.Setenv("HERDR_SOCKET_PATH", upstream)
-	return shortSocketDir(t), shortSocketDir(t)
+	return shortSocketDir(t), shortSandboxHome(t)
 }
 
 // TestHerdr_StartAgentAloneStartsProxy covers the phase 1 behavior change: a

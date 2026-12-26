@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"devsandbox/internal/sandbox/tools"
 )
 
 // The git tool spells the destinations of the files it generates with the host
@@ -53,8 +55,8 @@ func TestGetToolBindings_HomeRelativeDestsUseContainerHome(t *testing.T) {
 	}
 
 	for src, want := range map[string]string{
-		filepath.Join(sandboxHome, ".gitconfig.safe"): containerHome + "/.gitconfig",
-		filepath.Join(sandboxHome, ".gitignore.safe"): containerHome + "/.gitignore.safe",
+		filepath.Join(tools.GeneratedDir(sandboxHome), ".gitconfig.safe"): containerHome + "/.gitconfig",
+		filepath.Join(tools.GeneratedDir(sandboxHome), ".gitignore.safe"): containerHome + "/.gitignore.safe",
 	} {
 		got, ok := destOf[src]
 		if !ok {

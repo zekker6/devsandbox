@@ -376,7 +376,7 @@ type ToolWithAgentSessionDir interface {
 	AgentSessionDir(homeDir string) string
 }
 
-// RelaySocket is a proxy socket a tool listens on under RunDir(sandboxHome)
+// RelaySocket is a proxy socket a tool listens on under HostRunDir(sandboxHome)
 // that must reach the sandbox through the socket relay on backends where a
 // unix socket cannot be bind-mounted (Docker on macOS, krun). Name is the
 // socket's file name in the run directory on both sides. Aliases are extra
