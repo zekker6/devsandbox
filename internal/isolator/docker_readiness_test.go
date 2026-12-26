@@ -205,7 +205,7 @@ func TestContainerExitCode(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			bin := fakeEngineExecFailsInspect(t, tt.state)
-			code, exited := newFakeEngineIsolator(bin).containerExitCode(bin, "devsandbox-test")
+			code, exited := newFakeEngineIsolator(bin).containerExitCode(context.Background(), bin, "devsandbox-test")
 			if exited != tt.wantExited {
 				t.Fatalf("containerExitCode(%q) exited = %v, want %v", tt.state, exited, tt.wantExited)
 			}

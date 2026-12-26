@@ -931,7 +931,9 @@ Some settings differ between sessions although you changed nothing: in proxy mod
 proxy port, and on Linux each launch from [herdr](tools.md#herdr-terminal-workspace) has its
 own socket. In these cases a second session cannot share the container, so exit the first session before
 you start the second one. Launches that start at the same time wait for each other until the container is
-ready.
+ready. If Docker does not answer, a launch stops with an error: after 5 minutes for a single command, such as
+`docker create`, or after 90 seconds while it waits for the container to become ready. An image build has no
+time limit.
 
 `keep_container = false` gives each session its own container, but the sessions are not independent. All
 containers of a project share one sandbox home, and each new container resets the

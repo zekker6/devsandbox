@@ -472,6 +472,40 @@ func (d *DockerIsolator) startOOMMonitor(cfg *RunConfig, result *DockerBuildResu
 	})
 }
 
+// engineCommandTimeout limits one engine command that runs while a launch holds
+// the container gate. It is generous because `create` can copy image content into
+// a volume. An image build has no limit.
+var engineCommandTimeout = 5 * time.Minute
+
+// runEngine runs an engine command that must not hold up other launches of the
+// project forever. run is the exec.Cmd method that collects the output. An error
+// that endedEarly accepts says nothing about the container: the engine did not
+// answer.
+func (d *DockerIsolator) runEngine(ctx context.Context, run func(*exec.Cmd) ([]byte, error), args ...string) ([]byte, error) {
+	cmdCtx, cancel := context.WithTimeout(ctx, engineCommandTimeout)
+	defer cancel()
+	cmd := exec.CommandContext(cmdCtx, d.engine.binary, args...)
+	// A wrapper script can leave a child that keeps the output pipe open.
+	cmd.WaitDelay = 5 * time.Second
+	out, err := run(cmd)
+	if err == nil {
+		return out, nil
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		return out, fmt.Errorf("launch interrupted: %w", ctxErr)
+	}
+	if ctxErr := cmdCtx.Err(); ctxErr != nil {
+		return out, fmt.Errorf("`%s %s` did not finish within %s, check that %s responds: %w",
+			d.engine.binary, args[0], engineCommandTimeout, d.engine.binary, ctxErr)
+	}
+	return out, err
+}
+
+// endedEarly reports whether runEngine stopped the command before it finished.
+func endedEarly(err error) bool {
+	return errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)
+}
+
 // runAction runs the workload through the action BuildDocker selected. It is split
 // out of Run so the OOM monitor has one place to observe how the session ended,
 // rather than one per branch. containerReady lets other launches of the project
@@ -502,15 +536,20 @@ func (d *DockerIsolator) runAction(ctx context.Context, cfg *RunConfig, isoCfg *
 		return asEngineOrCommandExit(cmd.Run())
 
 	case DockerActionCreate:
-		createCmd := exec.Command(result.BinaryPath, result.Args...)
-		createCmd.Env = result.Env
-		if out, err := createCmd.CombinedOutput(); err != nil {
+		create := func(cmd *exec.Cmd) ([]byte, error) {
+			cmd.Env = result.Env
+			return cmd.CombinedOutput()
+		}
+		if out, err := d.runEngine(ctx, create, result.Args...); endedEarly(err) {
+			return fmt.Errorf("failed to create container: %w", err)
+		} else if err != nil {
 			return fmt.Errorf("failed to create container: %s", strings.TrimSpace(string(out)))
 		}
 		notice.Info("Created container")
 
-		startCmd := exec.Command(result.BinaryPath, "start", result.ContainerName)
-		if out, err := startCmd.CombinedOutput(); err != nil {
+		if out, err := d.runEngine(ctx, (*exec.Cmd).CombinedOutput, "start", result.ContainerName); endedEarly(err) {
+			return fmt.Errorf("failed to start container: %w", err)
+		} else if err != nil {
 			return fmt.Errorf("failed to start container: %s", strings.TrimSpace(string(out)))
 		}
 		notice.Info("Started container")
@@ -843,7 +882,7 @@ func (d *DockerIsolator) waitForContainerReady(ctx context.Context, dockerBinary
 		// has died, so the probe alone cannot tell a slow boot from a dead
 		// container. Without this check a shim that fatals a second into
 		// setup still costs the caller the full timeout.
-		if code, exited := d.containerExitCode(dockerBinary, containerName); exited {
+		if code, exited := d.containerExitCode(waitCtx, dockerBinary, containerName); exited {
 			return fmt.Errorf("container %s exited with code %d during setup", containerName, code)
 		}
 		select {
@@ -904,8 +943,8 @@ func parseUnixTime(s string) (time.Time, error) {
 // cannot be read — an unreadable state is not evidence of an exit, so the caller
 // keeps polling until its own timeout rather than failing on a transient
 // inspect error.
-func (d *DockerIsolator) containerExitCode(dockerBinary, containerName string) (code int, exited bool) {
-	out, err := exec.Command(dockerBinary, "inspect", "--format", "{{.State.Running}} {{.State.ExitCode}}", containerName).Output()
+func (d *DockerIsolator) containerExitCode(ctx context.Context, dockerBinary, containerName string) (code int, exited bool) {
+	out, err := exec.CommandContext(ctx, dockerBinary, "inspect", "--format", "{{.State.Running}} {{.State.ExitCode}}", containerName).Output()
 	if err != nil {
 		return 0, false
 	}
@@ -1041,14 +1080,20 @@ func (d *DockerIsolator) BuildDocker(ctx context.Context, cfg *Config) (*DockerB
 	// When KeepContainer is enabled, check if an existing container can be
 	// reused before paying the cost of an image build.
 	if d.config.KeepContainer {
-		exists, running := d.getContainerState(ctx, containerName)
+		exists, running, err := d.getContainerState(ctx, containerName)
+		if err != nil {
+			return nil, err
+		}
 
 		if exists {
 			// Check if the container's config still matches what we need.
 			// Settings like proxy, network, and resource limits are baked at
 			// creation time and cannot be changed via docker exec.
 			wantHash := d.configHash(cfg)
-			haveHash := d.getContainerConfigHash(ctx, containerName)
+			haveHash, err := d.getContainerConfigHash(ctx, containerName)
+			if err != nil {
+				return nil, err
+			}
 
 			if haveHash != wantHash {
 				d.logInfo("Container config changed (have=%s want=%s), recreating...", haveHash, wantHash)
@@ -1068,8 +1113,9 @@ func (d *DockerIsolator) BuildDocker(ctx context.Context, cfg *Config) (*DockerB
 					// Container exists but stopped - start it.
 					// If start fails (e.g., its Docker network was removed),
 					// remove the stale container and fall through to recreate.
-					startCmd := exec.CommandContext(ctx, dockerPath, "start", containerName)
-					if out, err := startCmd.CombinedOutput(); err != nil {
+					if out, err := d.runEngine(ctx, (*exec.Cmd).CombinedOutput, "start", containerName); endedEarly(err) {
+						return nil, fmt.Errorf("failed to restart container: %w", err)
+					} else if err != nil {
 						d.logWarn("failed to restart container, recreating: %s", strings.TrimSpace(string(out)))
 						if err := d.replaceContainer(ctx, cfg.HomeDir, containerName); err != nil {
 							return nil, err
@@ -1127,7 +1173,11 @@ func (d *DockerIsolator) BuildDocker(ctx context.Context, cfg *Config) (*DockerB
 	// refuse loudly here instead of killing a live session. Docker stays
 	// anonymous and is unaffected.
 	if d.engine.microVM {
-		if _, running := d.getContainerState(ctx, containerName); running {
+		_, running, err := d.getContainerState(ctx, containerName)
+		if err != nil {
+			return nil, err
+		}
+		if running {
 			return nil, d.microVMSessionActiveError(containerName)
 		}
 	}
@@ -1162,7 +1212,11 @@ func (d *DockerIsolator) Preflight(ctx context.Context, projectDir string) error
 		return nil
 	}
 	containerName := d.containerName(projectDir)
-	if _, running := d.getContainerState(ctx, containerName); running {
+	_, running, err := d.getContainerState(ctx, containerName)
+	if err != nil {
+		return err
+	}
+	if running {
 		return d.microVMSessionActiveError(containerName)
 	}
 	return nil
@@ -2160,16 +2214,19 @@ func (d *DockerIsolator) containerName(projectDir string) string {
 	return sandbox.DockerContainerName(projectDir)
 }
 
-// getContainerState checks if a container exists and its state.
-func (d *DockerIsolator) getContainerState(ctx context.Context, name string) (exists bool, running bool) {
-	cmd := exec.CommandContext(ctx, d.engine.binary, "inspect", "--format", "{{.State.Running}}", name)
-	output, err := cmd.Output()
+// getContainerState checks if a container exists and its state. The error is set
+// only when the engine did not answer.
+func (d *DockerIsolator) getContainerState(ctx context.Context, name string) (exists, running bool, err error) {
+	output, err := d.runEngine(ctx, (*exec.Cmd).Output, "inspect", "--format", "{{.State.Running}}", name)
+	if endedEarly(err) {
+		return false, false, fmt.Errorf("check container %s: %w", name, err)
+	}
 	if err != nil {
-		return false, false // Container doesn't exist
+		return false, false, nil // Container doesn't exist
 	}
 
 	isRunning := strings.TrimSpace(string(output)) == "true"
-	return true, isRunning
+	return true, isRunning, nil
 }
 
 // configVisibilityMount returns the -v value that applies sandbox.config_visibility
@@ -2322,14 +2379,17 @@ func generatedMountDigest(mount, sandboxHome string) (string, bool) {
 }
 
 // getContainerConfigHash reads the config hash label from an existing container.
-func (d *DockerIsolator) getContainerConfigHash(ctx context.Context, name string) string {
-	cmd := exec.CommandContext(ctx, d.engine.binary, "inspect", "--format",
+// The error is set only when the engine did not answer.
+func (d *DockerIsolator) getContainerConfigHash(ctx context.Context, name string) (string, error) {
+	output, err := d.runEngine(ctx, (*exec.Cmd).Output, "inspect", "--format",
 		fmt.Sprintf("{{index .Config.Labels %q}}", LabelConfigHash), name)
-	output, err := cmd.Output()
-	if err != nil {
-		return ""
+	if endedEarly(err) {
+		return "", fmt.Errorf("check the settings of container %s: %w", name, err)
 	}
-	return strings.TrimSpace(string(output))
+	if err != nil {
+		return "", nil
+	}
+	return strings.TrimSpace(string(output)), nil
 }
 
 // replaceContainer removes the kept container so that this launch can create its
@@ -2345,14 +2405,14 @@ func (d *DockerIsolator) replaceContainer(ctx context.Context, homeDir, name str
 	if err == nil {
 		err = d.removeContainer(ctx, name)
 	}
-	if err != nil {
-		// Someone else can have removed it since this launch looked.
-		if exists, _ := d.getContainerState(ctx, name); !exists {
-			return nil
-		}
+	if err == nil || endedEarly(err) {
 		return err
 	}
-	return nil
+	// Someone else can have removed it since this launch looked.
+	if exists, _, stateErr := d.getContainerState(ctx, name); stateErr == nil && !exists {
+		return nil
+	}
+	return err
 }
 
 // containerInUse reports whether a session uses the container. The engine's list
@@ -2368,7 +2428,7 @@ func (d *DockerIsolator) containerInUse(ctx context.Context, homeDir, name strin
 		return registered, err
 	}
 	// Output, not CombinedOutput: the CLI prints warnings to stderr on success.
-	out, err := exec.CommandContext(ctx, d.engine.binary, "inspect", "--format", "{{len .ExecIDs}}", name).Output()
+	out, err := d.runEngine(ctx, (*exec.Cmd).Output, "inspect", "--format", "{{len .ExecIDs}}", name)
 	if err != nil {
 		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
 			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
@@ -2398,7 +2458,7 @@ func (d *DockerIsolator) containerInUseError(name string) error {
 
 // removeContainer stops and removes a container by name.
 func (d *DockerIsolator) removeContainer(ctx context.Context, name string) error {
-	if out, err := exec.CommandContext(ctx, d.engine.binary, "rm", "-f", name).CombinedOutput(); err != nil {
+	if out, err := d.runEngine(ctx, (*exec.Cmd).CombinedOutput, "rm", "-f", name); err != nil {
 		return fmt.Errorf("remove container %s: %w: %s", name, err, strings.TrimSpace(string(out)))
 	}
 	return nil

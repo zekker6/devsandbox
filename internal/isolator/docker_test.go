@@ -517,7 +517,10 @@ func TestDockerIsolator_getContainerState(t *testing.T) {
 	iso := NewDockerIsolator(DockerConfig{})
 
 	// Non-existent container should return not exists
-	exists, running := iso.getContainerState(context.Background(), "nonexistent-container-xyz-123456")
+	exists, running, err := iso.getContainerState(context.Background(), "nonexistent-container-xyz-123456")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if exists {
 		t.Error("Non-existent container should not exist")
 	}
