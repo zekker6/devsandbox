@@ -460,7 +460,7 @@ teardown stranded, and the shared `$TMPDIR` directories under `~/.cache/devsandb
 sandbox is gone - and then, for each sandbox that is left, the shared temp directory that sandbox
 still owns. Each location is reported with what it holds and how much it reclaimed; the locations
 bounded by their own writer, such as the proxy request logs and the internal error logs, are
-reported without being swept.
+reported without being swept, and so are the small lock files of kept Docker containers.
 
 Those sweeps are not behind the confirmation prompt, which stays what it is: a gate on removing
 sandboxes. They delete only state whose owner is provably gone - a dead process id, a sandbox that
@@ -923,6 +923,21 @@ By default, Docker containers are kept after exit to enable fast restarts. This 
 | Container doesn't exist | Creates new container, then starts it |
 | Container stopped | Starts existing container (~1-2s) |
 | Container running | Exec into running container (instant) |
+| Settings changed, no open session | Removes the container and creates a new one |
+| Settings changed, another session open | Stops the launch with an error, and the open session continues |
+
+**Several sessions in one project.** Sessions with the same container settings share the kept container.
+Some settings differ between sessions although you changed nothing: in proxy mode each session has its own
+proxy port, and on Linux each launch from [herdr](tools.md#herdr-terminal-workspace) has its
+own socket. In these cases a second session cannot share the container, so exit the first session before
+you start the second one. Launches that start at the same time wait for each other until the container is
+ready.
+
+`keep_container = false` gives each session its own container, but the sessions are not independent. All
+containers of a project share one sandbox home, and each new container resets the
+[`tmpoverlay`](#how-overlay-works) directories in it, such as `~/.claude`, to the host's copy. Changes that an
+open session made there are lost. On macOS, the setting also turns off the relay for tool sockets such as
+herdr and kitty, and a launch with a tool in `mode = "enforce"` that needs one of these sockets fails.
 
 **Container Naming:**
 

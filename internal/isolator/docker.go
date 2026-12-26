@@ -396,12 +396,40 @@ func (d *DockerIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 		defer func() { _ = lock.Release() }()
 	}
 
+	containerReady := func() {}
+	var locks containerLocks
+	if d.config.KeepContainer {
+		var err error
+		if locks, err = containerLocksFor(sandboxCfg.HomeDir, d.containerName(sandboxCfg.ProjectDir)); err != nil {
+			return err
+		}
+		stopGate := cfg.StartupTimer.Phase("container_lock")
+		gate, err := locks.acquireGate(ctx)
+		stopGate()
+		if err != nil {
+			return err
+		}
+		containerReady = func() { _ = gate.Release() }
+		defer containerReady()
+	}
+
 	// Build command
 	stopBuild := cfg.StartupTimer.Phase("engine_build")
 	result, err := d.BuildDocker(ctx, isoCfg)
 	stopBuild()
 	if err != nil {
 		return err
+	}
+	if d.config.KeepContainer {
+		session, err := locks.registerSession()
+		if err != nil {
+			return err
+		}
+		defer func() { _ = session.Release() }()
+	}
+	// The proxy of an interrupted launch is already stopped.
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("launch interrupted: %w", err)
 	}
 	// Flushed before the action: from here the engine starts the container and
 	// the workload in one call, so there is no later point that is still startup.
@@ -411,7 +439,7 @@ func (d *DockerIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 	// It is started before the action rather than inside each branch: all three end
 	// with a running container, and the attach waits for one in the background.
 	monitor := d.startOOMMonitor(cfg, result)
-	err = d.runAction(ctx, cfg, isoCfg, result)
+	err = d.runAction(ctx, cfg, isoCfg, result, containerReady)
 	monitor.finish(err)
 	return err
 }
@@ -446,8 +474,10 @@ func (d *DockerIsolator) startOOMMonitor(cfg *RunConfig, result *DockerBuildResu
 
 // runAction runs the workload through the action BuildDocker selected. It is split
 // out of Run so the OOM monitor has one place to observe how the session ended,
-// rather than one per branch.
-func (d *DockerIsolator) runAction(ctx context.Context, cfg *RunConfig, isoCfg *Config, result *DockerBuildResult) error {
+// rather than one per branch. containerReady lets other launches of the project
+// join the kept container. ctx covers the startup of a kept container only: an
+// interrupt must not cut off a workload that already runs.
+func (d *DockerIsolator) runAction(ctx context.Context, cfg *RunConfig, isoCfg *Config, result *DockerBuildResult, containerReady func()) error {
 	sandboxCfg := cfg.SandboxCfg
 
 	readinessTimeout := 90 * time.Second
@@ -467,7 +497,7 @@ func (d *DockerIsolator) runAction(ctx context.Context, cfg *RunConfig, isoCfg *
 			return err
 		}
 		if d.usesMicroVMSession(sandboxCfg.ProxyEnabled) {
-			return d.runMicroVMSession(ctx, cmd, result.ContainerName, cfg.OnSandboxStart, isoCfg.SandboxHome, isoCfg.ProxyPort)
+			return d.runMicroVMSession(context.WithoutCancel(ctx), cmd, result.ContainerName, cfg.OnSandboxStart, isoCfg.SandboxHome, isoCfg.ProxyPort)
 		}
 		return asEngineOrCommandExit(cmd.Run())
 
@@ -485,46 +515,47 @@ func (d *DockerIsolator) runAction(ctx context.Context, cfg *RunConfig, isoCfg *
 		}
 		notice.Info("Started container")
 
-		if err := d.waitForContainerReady(result.BinaryPath, result.ContainerName, readinessTimeout); err != nil {
+		if err := d.waitForContainerReady(ctx, result.BinaryPath, result.ContainerName, readinessTimeout); err != nil {
 			notice.Warn("Container setup failed")
 			return d.withStartupDiagnostics(fmt.Errorf("container setup failed: %w", err), result.ContainerName)
 		}
 		notice.Info("Container setup ready")
-
-		if err := d.installMiseTools(result.BinaryPath, result.ContainerName, isoCfg); err != nil {
-			notice.Warn("failed to install tools: %v", err)
-		}
-
-		stopRelay, err := d.startSocketRelayIfNeeded(ctx, result.BinaryPath, isoCfg, result.ContainerName)
-		if err != nil {
-			return err
-		}
-		defer stopRelay()
-		return execIntoContainer(d.execCommand(result.BinaryPath, isoCfg, result.ContainerName))
+		containerReady()
+		return d.runInKeptContainer(ctx, isoCfg, result)
 
 	case DockerActionExec:
+		// A running container is checked too: the launch that started it may have
+		// been killed before its setup was done.
+		if err := d.waitForContainerReady(ctx, result.BinaryPath, result.ContainerName, readinessTimeout); err != nil {
+			notice.Warn("Container setup failed")
+			return d.withStartupDiagnostics(fmt.Errorf("container startup failed: %w", err), result.ContainerName)
+		}
 		if result.ContainerJustStarted {
-			if err := d.waitForContainerReady(result.BinaryPath, result.ContainerName, readinessTimeout); err != nil {
-				notice.Warn("Container setup failed")
-				return d.withStartupDiagnostics(fmt.Errorf("container startup failed: %w", err), result.ContainerName)
-			}
 			notice.Info("Container setup ready")
 		}
-
-		if err := d.installMiseTools(result.BinaryPath, result.ContainerName, isoCfg); err != nil {
-			notice.Warn("failed to install tools: %v", err)
-		}
-
-		stopRelay, err := d.startSocketRelayIfNeeded(ctx, result.BinaryPath, isoCfg, result.ContainerName)
-		if err != nil {
-			return err
-		}
-		defer stopRelay()
-		return execIntoContainer(d.execCommand(result.BinaryPath, isoCfg, result.ContainerName))
+		containerReady()
+		return d.runInKeptContainer(ctx, isoCfg, result)
 
 	default:
 		return fmt.Errorf("unexpected docker action: %d", result.Action)
 	}
+}
+
+// runInKeptContainer runs the workload in a container that is ready.
+func (d *DockerIsolator) runInKeptContainer(ctx context.Context, cfg *Config, result *DockerBuildResult) error {
+	if err := d.installMiseTools(result.BinaryPath, result.ContainerName, cfg); err != nil {
+		notice.Warn("failed to install tools: %v", err)
+	}
+
+	stopRelay, err := d.startSocketRelayIfNeeded(context.WithoutCancel(ctx), result.BinaryPath, cfg, result.ContainerName)
+	if err != nil {
+		return err
+	}
+	defer stopRelay()
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("launch interrupted: %w", err)
+	}
+	return execIntoContainer(d.execCommand(result.BinaryPath, cfg, result.ContainerName))
 }
 
 // usesMicroVMSession reports whether the krun non-blocking session path should
@@ -782,38 +813,90 @@ func execIntoContainer(cmd *exec.Cmd) error {
 	return asEngineOrCommandExit(cmd.Run())
 }
 
-// waitForContainerReady polls for the ready sentinel file inside the container.
-func (d *DockerIsolator) waitForContainerReady(dockerBinary, containerName string, timeout time.Duration) error {
-	const readySentinel = "/tmp/.devsandbox-ready"
-	timeoutCh := time.After(timeout)
+// readySentinel is the file the shim writes once the container is set up.
+const readySentinel = "/tmp/.devsandbox-ready"
+
+// waitForContainerReady polls until the shim has set up the current run of the
+// container.
+func (d *DockerIsolator) waitForContainerReady(ctx context.Context, dockerBinary, containerName string, timeout time.Duration) error {
+	waitCtx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
 
 	for {
+		ready, err := readyForCurrentRun(waitCtx, dockerBinary, containerName)
+		if err != nil {
+			return err
+		}
+		if ready {
+			out, err := exec.CommandContext(waitCtx, dockerBinary, "exec", containerName, "cat", readySentinel).Output()
+			if err != nil {
+				return fmt.Errorf("read container %s ready sentinel: %w", containerName, err)
+			}
+			if len(out) > 0 {
+				notice.Alert("Container setup warning: %s", termsafe.Escape(string(out)))
+			}
+			return nil
+		}
+		// `exec` fails both while the shim is still starting and after it
+		// has died, so the probe alone cannot tell a slow boot from a dead
+		// container. Without this check a shim that fatals a second into
+		// setup still costs the caller the full timeout.
+		if code, exited := d.containerExitCode(dockerBinary, containerName); exited {
+			return fmt.Errorf("container %s exited with code %d during setup", containerName, code)
+		}
 		select {
-		case <-timeoutCh:
+		case <-waitCtx.Done():
+			if err := ctx.Err(); err != nil {
+				return fmt.Errorf("wait for container %s: %w", containerName, err)
+			}
 			return fmt.Errorf("container %s did not become ready within %s", containerName, timeout)
 		case <-ticker.C:
-			check := exec.Command(dockerBinary, "exec", containerName, "test", "-f", readySentinel)
-			if check.Run() == nil {
-				out, err := exec.Command(dockerBinary, "exec", containerName, "cat", readySentinel).Output()
-				if err != nil {
-					return fmt.Errorf("read container %s ready sentinel: %w", containerName, err)
-				}
-				if len(out) > 0 {
-					notice.Alert("Container setup warning: %s", termsafe.Escape(string(out)))
-				}
-				return nil
-			}
-			// `exec` fails both while the shim is still starting and after it
-			// has died, so the probe alone cannot tell a slow boot from a dead
-			// container. Without this check a shim that fatals a second into
-			// setup still costs the caller the full timeout.
-			if code, exited := d.containerExitCode(dockerBinary, containerName); exited {
-				return fmt.Errorf("container %s exited with code %d during setup", containerName, code)
-			}
 		}
 	}
+}
+
+// readyForCurrentRun reports whether the sentinel exists and belongs to the
+// current run. The sentinel survives a restart in the container's filesystem, but
+// one from an earlier run is older than the moment that run ended, which the
+// engine keeps in FinishedAt (the zero time before the first stop). A failed
+// lookup means not ready yet.
+func readyForCurrentRun(ctx context.Context, dockerBinary, containerName string) (bool, error) {
+	written, err := exec.CommandContext(ctx, dockerBinary, "exec", containerName, "stat", "-c", "%.9Y", readySentinel).Output()
+	if err != nil {
+		return false, nil
+	}
+	finished, err := exec.CommandContext(ctx, dockerBinary, "inspect", "--format", "{{.State.FinishedAt}}", containerName).Output()
+	if err != nil {
+		return false, nil
+	}
+	writtenAt, err := parseUnixTime(strings.TrimSpace(string(written)))
+	if err != nil {
+		return false, fmt.Errorf("read container %s ready sentinel time: %w", containerName, err)
+	}
+	finishedAt, err := time.Parse(time.RFC3339Nano, strings.TrimSpace(string(finished)))
+	if err != nil {
+		return false, fmt.Errorf("read container %s last stop time: %w", containerName, err)
+	}
+	return writtenAt.After(finishedAt), nil
+}
+
+// parseUnixTime parses the "<seconds>.<9 digits>" that stat's %.9Y prints.
+func parseUnixTime(s string) (time.Time, error) {
+	secText, nsecText, ok := strings.Cut(s, ".")
+	if !ok || len(nsecText) != 9 {
+		return time.Time{}, fmt.Errorf("unexpected time %q", s)
+	}
+	sec, err := strconv.ParseInt(secText, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	nsec, err := strconv.ParseInt(nsecText, 10, 64)
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Unix(sec, nsec), nil
 }
 
 // containerExitCode reports the exit code of a container that has stopped.
@@ -936,7 +1019,9 @@ func (d *DockerIsolator) installMiseTools(dockerBinary, containerName string, cf
 }
 
 // BuildDocker constructs the docker command based on container state.
-// Returns a DockerBuildResult that indicates what action to take.
+// Returns a DockerBuildResult that indicates what action to take. With
+// KeepContainer the caller must hold the container gate, because this can remove
+// the container.
 func (d *DockerIsolator) BuildDocker(ctx context.Context, cfg *Config) (*DockerBuildResult, error) {
 	dockerPath, err := exec.LookPath(d.engine.binary)
 	if err != nil {
@@ -967,7 +1052,9 @@ func (d *DockerIsolator) BuildDocker(ctx context.Context, cfg *Config) (*DockerB
 
 			if haveHash != wantHash {
 				d.logInfo("Container config changed (have=%s want=%s), recreating...", haveHash, wantHash)
-				d.removeContainer(ctx, containerName)
+				if err := d.replaceContainer(ctx, cfg.HomeDir, containerName); err != nil {
+					return nil, err
+				}
 				// Fall through to image build + create path below.
 			} else {
 				if !running {
@@ -984,7 +1071,9 @@ func (d *DockerIsolator) BuildDocker(ctx context.Context, cfg *Config) (*DockerB
 					startCmd := exec.CommandContext(ctx, dockerPath, "start", containerName)
 					if out, err := startCmd.CombinedOutput(); err != nil {
 						d.logWarn("failed to restart container, recreating: %s", strings.TrimSpace(string(out)))
-						d.removeContainer(ctx, containerName)
+						if err := d.replaceContainer(ctx, cfg.HomeDir, containerName); err != nil {
+							return nil, err
+						}
 						// Fall through to image build + create below.
 					} else {
 						return &DockerBuildResult{
@@ -2243,10 +2332,76 @@ func (d *DockerIsolator) getContainerConfigHash(ctx context.Context, name string
 	return strings.TrimSpace(string(output))
 }
 
+// replaceContainer removes the kept container so that this launch can create its
+// own, and refuses while a session uses it: joining it instead would run this
+// launch without the settings it asked for. The caller must hold the gate. A
+// stopped container is checked too, because a session that is between two execs
+// addresses it by name and would end up in the replacement.
+func (d *DockerIsolator) replaceContainer(ctx context.Context, homeDir, name string) error {
+	inUse, err := d.containerInUse(ctx, homeDir, name)
+	if inUse {
+		return d.containerInUseError(name)
+	}
+	if err == nil {
+		err = d.removeContainer(ctx, name)
+	}
+	if err != nil {
+		// Someone else can have removed it since this launch looked.
+		if exists, _ := d.getContainerState(ctx, name); !exists {
+			return nil
+		}
+		return err
+	}
+	return nil
+}
+
+// containerInUse reports whether a session uses the container. The engine's list
+// of running execs covers what the session lock cannot see: a session of an older
+// devsandbox, and a `docker exec` the user started.
+func (d *DockerIsolator) containerInUse(ctx context.Context, homeDir, name string) (bool, error) {
+	locks, err := containerLocksFor(homeDir, name)
+	if err != nil {
+		return false, err
+	}
+	registered, err := locks.sessionRegistered()
+	if registered || err != nil {
+		return registered, err
+	}
+	// Output, not CombinedOutput: the CLI prints warnings to stderr on success.
+	out, err := exec.CommandContext(ctx, d.engine.binary, "inspect", "--format", "{{len .ExecIDs}}", name).Output()
+	if err != nil {
+		if exitErr, ok := errors.AsType[*exec.ExitError](err); ok {
+			err = fmt.Errorf("%w: %s", err, strings.TrimSpace(string(exitErr.Stderr)))
+		}
+		return false, fmt.Errorf("check container %s for active sessions: %w", name, err)
+	}
+	count, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
+		return false, fmt.Errorf("check container %s for active sessions: %w", name, err)
+	}
+	return count > 0, nil
+}
+
+// containerInUseError names the settings that differ between launches on their
+// own, because the user usually changed nothing.
+func (d *DockerIsolator) containerInUseError(name string) error {
+	return fmt.Errorf(
+		"container %q must be recreated for this launch, but another session uses it\n"+
+			"Its settings can differ without a config change: in proxy mode each session has its own proxy port, "+
+			"and on Linux each launch from herdr has its own socket\n"+
+			"Exit the other session first. If no other session is open, remove the container:\n  %s rm -f %s\n"+
+			"keep_container = false in [sandbox.docker] starts a separate container, but it shares the sandbox home: "+
+			"its start discards changes that the open session made to tool configuration",
+		name, d.engine.binary, name,
+	)
+}
+
 // removeContainer stops and removes a container by name.
-func (d *DockerIsolator) removeContainer(ctx context.Context, name string) {
-	rmCmd := exec.CommandContext(ctx, d.engine.binary, "rm", "-f", name)
-	_ = rmCmd.Run()
+func (d *DockerIsolator) removeContainer(ctx context.Context, name string) error {
+	if out, err := exec.CommandContext(ctx, d.engine.binary, "rm", "-f", name).CombinedOutput(); err != nil {
+		return fmt.Errorf("remove container %s: %w: %s", name, err, strings.TrimSpace(string(out)))
+	}
+	return nil
 }
 
 // buildLabels returns Docker label arguments for a container/volume.

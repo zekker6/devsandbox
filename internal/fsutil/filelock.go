@@ -33,6 +33,12 @@ func TryFileLock(path string) (*FileLock, error) {
 	return acquireFileLock(path, syscall.LOCK_EX|syscall.LOCK_NB)
 }
 
+// TrySharedFileLock attempts to acquire a shared lock without blocking. Shared
+// holders coexist; TryFileLock on the same path fails while any of them holds it.
+func TrySharedFileLock(path string) (*FileLock, error) {
+	return acquireFileLock(path, syscall.LOCK_SH|syscall.LOCK_NB)
+}
+
 func acquireFileLock(path string, how int) (*FileLock, error) {
 	// O_NOFOLLOW: the lock lives at a predictable path in the shared temp dir, so a
 	// co-tenant could pre-create a symlink there pointing at a file they want the

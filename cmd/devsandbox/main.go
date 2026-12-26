@@ -634,11 +634,13 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		hasActiveTools bool
 		activeToolsErr error
 	)
+	launchCtx, cancelLaunch := context.WithCancel(cmd.Context())
+	defer cancelLaunch()
 	if cfg.ProxyEnabled {
 		var wg sync.WaitGroup
 		wg.Go(func() {
 			stopProxy := timer.Phase("proxy_start")
-			proxyRes, proxyErr = startProxyServer(pCfg)
+			proxyRes, proxyErr = startProxyServer(pCfg, cancelLaunch)
 			stopProxy()
 		})
 		wg.Go(func() {
@@ -869,7 +871,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 
 	notice.SetRunning()
 	defer notice.SetTeardown()
-	return iso.Run(cmd.Context(), runCfg)
+	return iso.Run(launchCtx, runCfg)
 }
 
 // expireSandboxes applies sandbox.max_age. A failure is a warning rather than
@@ -1176,8 +1178,9 @@ type proxyResult struct {
 
 // startProxyServer creates, starts, and returns a proxy server with signal-based cleanup.
 // It mints the session's proxy credential: the server refuses to exist without
-// one, and the sandbox is handed it through the proxy URL.
-func startProxyServer(pCfg *proxy.Config) (*proxyResult, error) {
+// one, and the sandbox is handed it through the proxy URL. onSignal runs when a
+// signal stops the proxy, so that a launch still starting up stops with it.
+func startProxyServer(pCfg *proxy.Config, onSignal func()) (*proxyResult, error) {
 	pCfg.AuthToken = proxy.NewAuthToken()
 	server, err := proxy.NewServer(pCfg)
 	if err != nil {
@@ -1208,6 +1211,7 @@ func startProxyServer(pCfg *proxy.Config) (*proxyResult, error) {
 		<-sigChan
 		signal.Stop(sigChan)
 		result.signaled.Store(true)
+		onSignal()
 		result.cleanup()
 	}()
 

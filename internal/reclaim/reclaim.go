@@ -12,7 +12,7 @@
 //
 // This package imports the owning packages (internal/bwrap, internal/sandbox,
 // internal/sandbox/tools, internal/session, internal/egress,
-// internal/herdrstate, internal/logrotate, internal/notice,
+// internal/herdrstate, internal/isolator, internal/logrotate, internal/notice,
 // internal/probecache, internal/proxy).
 // The owners must never import internal/reclaim: every Sweep is a plain
 // function with plain arguments, so no owner needs the Location type, and that
@@ -50,6 +50,7 @@ import (
 	"devsandbox/internal/bwrap"
 	"devsandbox/internal/egress"
 	"devsandbox/internal/herdrstate"
+	"devsandbox/internal/isolator"
 	"devsandbox/internal/logrotate"
 	"devsandbox/internal/notice"
 	"devsandbox/internal/probecache"
@@ -234,6 +235,15 @@ var catalogue = []Location{
 		Name:  "private bwrap arguments",
 		Path:  func(t Target) string { return bwrap.SecretArgsRoot(t.HomeDir) },
 		Sweep: func(t Target) (int, error) { return bwrap.SweepSecretArgs(bwrap.SecretArgsRoot(t.HomeDir)) },
+	},
+	// Container locks: two flock files per kept Docker container, named by the
+	// container. The kernel drops a lock with its holder, so nothing goes stale.
+	// Unlinking a file that another launch has open splits the lock in two, which
+	// lets a launch remove a container in use, so the leak of a few bytes per
+	// project is accepted; reported only.
+	{
+		Name: "container locks",
+		Path: func(t Target) string { return isolator.ContainerLockDir(t.HomeDir) },
 	},
 	// 7. Run directories: one socket directory per running devsandbox process,
 	// named by pid. Swept on every launch by cleanupStaleRunDirs before any

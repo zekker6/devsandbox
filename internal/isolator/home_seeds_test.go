@@ -16,6 +16,7 @@ func claudeSeedConfig(t *testing.T) (*Config, []byte) {
 	t.Helper()
 	t.Setenv("CLAUDE_CONFIG_DIR", "")
 	t.Setenv("PATH", "")
+	t.Setenv("XDG_STATE_HOME", "")
 	cfg := &Config{HomeDir: t.TempDir(), SandboxHome: t.TempDir(), SandboxRoot: t.TempDir(), ProjectDir: t.TempDir()}
 	content := []byte(`{"hasCompletedOnboarding":true,"host":"private"}`)
 	if err := os.WriteFile(filepath.Join(cfg.HomeDir, ".claude.json"), content, 0o600); err != nil {

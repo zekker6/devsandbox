@@ -1,8 +1,10 @@
 package fsutil
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
+	"syscall"
 	"testing"
 )
 
@@ -53,6 +55,33 @@ func TestFileLock_Contention(t *testing.T) {
 	if err == nil {
 		t.Fatal("second lock should fail")
 	}
+}
+
+func TestFileLock_SharedHoldersExcludeExclusive(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "test.lock")
+
+	first, err := TrySharedFileLock(path)
+	if err != nil {
+		t.Fatalf("first shared lock failed: %v", err)
+	}
+	second, err := TrySharedFileLock(path)
+	if err != nil {
+		t.Fatalf("second shared lock failed: %v", err)
+	}
+	if err := first.Release(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := TryFileLock(path); !errors.Is(err, syscall.EWOULDBLOCK) {
+		t.Fatalf("exclusive lock with a shared holder = %v, want EWOULDBLOCK", err)
+	}
+	if err := second.Release(); err != nil {
+		t.Fatal(err)
+	}
+	exclusive, err := TryFileLock(path)
+	if err != nil {
+		t.Fatalf("exclusive lock after release failed: %v", err)
+	}
+	_ = exclusive.Release()
 }
 
 func TestFileLock_LeftoverFileReacquirable(t *testing.T) {
