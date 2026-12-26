@@ -239,8 +239,6 @@ tasks:
 
   embed:builder:amd64:
     internal: true
-    deps:
-      - embed:setup-qemu
     cmds:
       - >-
         docker build --platform linux/amd64
@@ -269,6 +267,9 @@ tasks:
         -f internal/embed/Dockerfile.builder internal/embed/
 
   # --- Individual binary builds ---
+  # No --user: rootless Docker maps the host uid to a subordinate uid that cannot
+  # write the bind mount. Run as container root and hand the binaries to the owner
+  # of /out, which is the invoking user under both rootful and rootless Docker.
 
   embed:build:bwrap-amd64:
     internal: true
@@ -277,7 +278,6 @@ tasks:
       - mkdir -p internal/embed/bin/amd64
       - >-
         docker run --rm --platform linux/amd64
-        --user $(id -u):$(id -g)
         -v {{.PWD}}/internal/embed/bin/amd64:/out
         devsandbox-embed-builder:amd64 sh -c '
         git clone --depth 1 --branch {{.BWRAP_TAG}} {{.BWRAP_REPO}} /tmp/build &&
@@ -285,7 +285,8 @@ tasks:
         CFLAGS="{{.BWRAP_CFLAGS}}" LDFLAGS=-static meson setup _build --prefer-static -Ddefault_library=static -Dtests=false &&
         meson compile -C _build &&
         cp _build/bwrap /out/bwrap &&
-        strip /out/bwrap
+        strip /out/bwrap &&
+        chown --reference=/out /out/bwrap
         '
 
   embed:build:bwrap-arm64:
@@ -295,7 +296,6 @@ tasks:
       - mkdir -p internal/embed/bin/arm64
       - >-
         docker run --rm --platform linux/arm64
-        --user $(id -u):$(id -g)
         -v {{.PWD}}/internal/embed/bin/arm64:/out
         devsandbox-embed-builder:arm64 sh -c '
         git clone --depth 1 --branch {{.BWRAP_TAG}} {{.BWRAP_REPO}} /tmp/build &&
@@ -303,7 +303,8 @@ tasks:
         CFLAGS="{{.BWRAP_CFLAGS}}" LDFLAGS=-static meson setup _build --prefer-static -Ddefault_library=static -Dtests=false &&
         meson compile -C _build &&
         cp _build/bwrap /out/bwrap &&
-        strip /out/bwrap
+        strip /out/bwrap &&
+        chown --reference=/out /out/bwrap
         '
 
   embed:build:pasta-amd64:
@@ -313,14 +314,14 @@ tasks:
       - mkdir -p internal/embed/bin/amd64
       - >-
         docker run --rm --platform linux/amd64
-        --user $(id -u):$(id -g)
         -v {{.PWD}}/internal/embed/bin/amd64:/out
         devsandbox-embed-builder:amd64 sh -c '
         git clone --depth 1 --branch {{.PASTA_TAG}} {{.PASTA_REPO}} /tmp/build &&
         cd /tmp/build &&
         CFLAGS="{{.PASTA_CFLAGS}}" make pasta pasta.avx2 &&
         cp pasta pasta.avx2 /out/ &&
-        strip /out/pasta /out/pasta.avx2
+        strip /out/pasta /out/pasta.avx2 &&
+        chown --reference=/out /out/pasta /out/pasta.avx2
         '
 
   embed:build:pasta-arm64:
@@ -330,14 +331,14 @@ tasks:
       - mkdir -p internal/embed/bin/arm64
       - >-
         docker run --rm --platform linux/arm64
-        --user $(id -u):$(id -g)
         -v {{.PWD}}/internal/embed/bin/arm64:/out
         devsandbox-embed-builder:arm64 sh -c '
         git clone --depth 1 --branch {{.PASTA_TAG}} {{.PASTA_REPO}} /tmp/build &&
         cd /tmp/build &&
         CFLAGS="{{.PASTA_CFLAGS}}" make pasta &&
         cp pasta /out/pasta &&
-        strip /out/pasta
+        strip /out/pasta &&
+        chown --reference=/out /out/pasta
         '
   # --- Public entry points ---
   embed:build:
@@ -364,8 +365,24 @@ tasks:
 
   embed:setup-qemu:
     desc: Set up QEMU binfmt for cross-platform Docker builds (run on host, not in sandbox)
+    run: once
+    status:
+      - docker run --rm --platform linux/arm64 alpine:latest true
     cmds:
+      # Under rootless Docker the installer registers in the daemon's own user
+      # namespace: it prints OK, the handler is dropped when the container exits,
+      # and the empty instance left behind hides the host's handlers until the
+      # daemon restarts. So never run it there.
+      - |
+        if docker info --format '{{"{{"}}.SecurityOptions{{"}}"}}' | grep -q rootless; then
+          echo "Rootless Docker cannot run arm64 containers and cannot register QEMU itself." >&2
+          echo "Register a static qemu-aarch64 binfmt handler on the host, then restart the rootless Docker daemon." >&2
+          echo "NixOS: boot.binfmt.emulatedSystems = [ \"aarch64-linux\" ]; boot.binfmt.preferStaticEmulators = true;" >&2
+          exit 1
+        fi
       - docker run --privileged --rm tonistiigi/binfmt --install arm64
+      # The installer exits 0 even when registration fails.
+      - docker run --rm --platform linux/arm64 alpine:latest true
 
   embed:verify:
     desc: Verify embedded binaries are real (not placeholders)
