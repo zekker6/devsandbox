@@ -326,7 +326,7 @@ devsandbox --proxy --filter-default=ask
 devsandbox proxy monitor
 ```
 
-On Linux, proxy mode uses [pasta](https://passt.top/) for network namespace isolation (embedded, no install needed). On macOS, it uses per-session Docker networks.
+On Linux, proxy mode uses [pasta](https://passt.top/) for network namespace isolation (embedded, no install needed). On macOS, it uses per-project Docker networks.
 
 The proxy URL handed to the sandbox carries a per-session credential, so no other local process can use the proxy or the credentials it injects. Debug output omits that credential from wrapper logs and audit receivers; see [Proxy authentication](docs/proxy.md#proxy-authentication).
 

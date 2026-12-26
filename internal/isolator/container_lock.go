@@ -11,6 +11,7 @@ import (
 
 	"devsandbox/internal/fsutil"
 	"devsandbox/internal/notice"
+	"devsandbox/internal/sandbox"
 )
 
 // containerLocks are the two lock files that belong to one kept container. All
@@ -26,22 +27,8 @@ type containerLocks struct {
 	gate, sessions string
 }
 
-// ContainerLockDir returns the host-owned directory with the lock files:
-// $XDG_STATE_HOME/devsandbox/container-locks, or the same under ~/.local/state.
-//
-// Not the sandbox root, because that is not the container's identity: --worktree
-// launches share one root across containers, one container is reachable from two
-// roots, and --rm and prune delete the root.
-func ContainerLockDir(homeDir string) string {
-	stateHome := os.Getenv("XDG_STATE_HOME")
-	if stateHome == "" {
-		stateHome = filepath.Join(homeDir, ".local", "state")
-	}
-	return filepath.Join(stateHome, "devsandbox", "container-locks")
-}
-
 func containerLocksFor(homeDir, containerName string) (containerLocks, error) {
-	dir := ContainerLockDir(homeDir)
+	dir := sandbox.ContainerLockDir(homeDir)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return containerLocks{}, fmt.Errorf("create container lock directory: %w", err)
 	}

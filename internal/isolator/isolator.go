@@ -81,7 +81,7 @@ type Isolator interface {
 	// No-op for backends without a launch-time conflict.
 	Preflight(ctx context.Context, projectDir string) error
 	// PrepareNetwork sets up backend-specific networking before proxy starts.
-	// Docker: creates per-session network, returns gateway IP for proxy binding.
+	// Docker: creates the project network, returns gateway IP for proxy binding.
 	// Bwrap: no-op, returns nil.
 	PrepareNetwork(ctx context.Context, projectDir string) (*NetworkInfo, error)
 	// Run executes the full sandbox lifecycle.

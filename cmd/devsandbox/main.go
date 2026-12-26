@@ -569,7 +569,13 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		}()
 	}
 
-	// PrepareNetwork: backend-specific network setup before proxy starts
+	// PrepareNetwork: backend-specific network setup before proxy starts.
+	// Cleanup is deferred first, because a failed setup can leave a network.
+	defer func() {
+		if err := iso.Cleanup(); err != nil {
+			notice.Warn("%v", err)
+		}
+	}()
 	var netInfo *isolator.NetworkInfo
 	if cfg.ProxyEnabled {
 		netInfo, err = iso.PrepareNetwork(cmd.Context(), cfg.ProjectDir)
@@ -577,7 +583,6 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 			return err
 		}
 	}
-	defer func() { _ = iso.Cleanup() }()
 
 	// Set up logging infrastructure (shared between proxy and sandbox).
 	// Under SandboxRoot, not SandboxHome: the home is bound read-write into the

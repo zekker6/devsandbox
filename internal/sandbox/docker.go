@@ -2,6 +2,7 @@ package sandbox
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
@@ -137,10 +138,14 @@ func RemoveDockerVolume(volumeName string) error {
 }
 
 // RemoveDockerContainer stops and removes a Docker container,
-// along with any associated per-session network and optionally volumes.
+// along with its project network and optionally volumes.
 func RemoveDockerContainer(containerName string, removeVolumes bool) error {
-	// Read network label BEFORE removing the container
-	removeDockerNetworks(containerName)
+	// The label is gone with the container, but Docker refuses to remove the
+	// network while the container is attached.
+	network, err := containerNetwork(context.Background(), "docker", containerName)
+	if err != nil {
+		notice.Warn("project network not removed: %v", err)
+	}
 
 	// Remove volumes BEFORE container removal (need container to exist for inspect)
 	if removeVolumes {
@@ -160,30 +165,12 @@ func RemoveDockerContainer(containerName string, removeVolumes bool) error {
 		return fmt.Errorf("failed to remove container %s: %s", containerName, string(output))
 	}
 
-	return nil
-}
-
-// removeDockerNetworks removes the per-session Docker network for a container.
-// Reads the network name from the container's labels.
-func removeDockerNetworks(containerName string) {
-	cmd := exec.Command("docker", "inspect", "--format",
-		`{{index .Config.Labels "devsandbox.network_name"}}`, containerName)
-	output, err := cmd.Output()
-	if err != nil {
-		return // Container may already be removed
-	}
-	networkName := strings.TrimSpace(string(output))
-	if networkName == "" {
-		return
-	}
-
-	rmNet := exec.Command("docker", "network", "rm", networkName)
-	if rmOutput, err := rmNet.CombinedOutput(); err != nil {
-		outStr := string(rmOutput)
-		if !strings.Contains(outStr, "not found") && !strings.Contains(outStr, "No such") {
-			notice.Warn("failed to remove network %s: %s", networkName, outStr)
+	if network != "" {
+		if err := RemoveDockerNetwork("docker", network, containerName); err != nil {
+			notice.Warn("%v", err)
 		}
 	}
+	return nil
 }
 
 // removeContainerVolumes inspects a container's mounts and removes

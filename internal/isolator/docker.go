@@ -104,11 +104,14 @@ type DockerConfig struct {
 // (podman + libkrun); the engine field selects which CLI and runtime to use.
 type DockerIsolator struct {
 	config      DockerConfig
-	engine      containerEngine // container CLI/runtime descriptor (docker or krun)
-	imageTag    string          // set after buildImage
-	networkName string          // per-session network
-	gatewayIP   string          // per-session network gateway IP (proxy bind address)
-	logger      *logging.ComponentLogger
+	engine      containerEngine  // container CLI/runtime descriptor (docker or krun)
+	imageTag    string           // set after buildImage
+	networkName string           // project network
+	networkLock *fsutil.FileLock // held from PrepareNetwork to Cleanup
+	// networkContainer is the kept container that can be attached to the network.
+	networkContainer string
+	gatewayIP        string // project network gateway IP (proxy bind address)
+	logger           *logging.ComponentLogger
 	// relaySockets is set when the engine cannot bind-mount a unix socket into
 	// the guest, so tool proxy sockets go through the socket relay instead;
 	// see needsSocketRelay.
@@ -288,8 +291,9 @@ func (d *DockerIsolator) IsolationType() sandbox.IsolationType {
 	return d.engine.isolationType
 }
 
-// PrepareNetwork creates a per-session Docker network for proxy isolation
-// and returns the network gateway IP for the proxy to bind to.
+// PrepareNetwork creates the project's Docker network for proxy isolation
+// and returns the network gateway IP for the proxy to bind to. The network stays
+// reserved for this launch until Cleanup, also when an error is returned.
 func (d *DockerIsolator) PrepareNetwork(ctx context.Context, projectDir string) (*NetworkInfo, error) {
 	if d.engine.microVM {
 		// Rootless podman + krun: the per-session bridge-gateway model does not
@@ -304,6 +308,12 @@ func (d *DockerIsolator) PrepareNetwork(ctx context.Context, projectDir string) 
 
 	hash := sha256.Sum256([]byte(projectDir))
 	networkName := fmt.Sprintf("devsandbox-net-%x", hash[:4])
+	lock, err := sandbox.HoldDockerNetwork(ctx, networkName)
+	if err != nil {
+		return nil, err
+	}
+	d.networkLock = lock
+	d.networkContainer = d.containerName(projectDir)
 	createNet := exec.CommandContext(ctx, d.engine.binary, "network", "create", networkName)
 	if output, err := createNet.CombinedOutput(); err != nil {
 		// Ignore "already exists" errors — network may persist from a previous session
@@ -1701,19 +1711,19 @@ func (d *DockerIsolator) buildCommonArgs(cfg *Config) ([]string, error) {
 }
 
 // Cleanup performs any post-sandbox cleanup.
-// Removes the per-session Docker network if one was created.
+// Removes the project's Docker network unless another launch or a kept container
+// needs it.
 //
 // The overlay manifest is deliberately not removed: a kept container binds it
 // by path, so deleting it here would break the next restart. It lives in the
 // per-project sandbox state directory and is rewritten on every launch.
 func (d *DockerIsolator) Cleanup() error {
-	if d.networkName != "" {
-		rmNet := exec.Command(d.engine.binary, "network", "rm", d.networkName)
-		if output, err := rmNet.CombinedOutput(); err != nil {
-			return fmt.Errorf("failed to remove network %s: %s", d.networkName, string(output))
-		}
+	if d.networkLock == nil {
+		return nil
 	}
-	return nil
+	err := d.networkLock.Release()
+	d.networkLock = nil
+	return errors.Join(err, sandbox.RemoveDockerNetwork(d.engine.binary, d.networkName, d.networkContainer))
 }
 
 // Private setup data must never reuse the old, publicly readable overlays.json
@@ -1747,7 +1757,7 @@ func (d *DockerIsolator) writeOverlayManifest(cfg *Config, manifest *OverlayMani
 	return path, nil
 }
 
-// NetworkName returns the per-session Docker network name, if any.
+// NetworkName returns the project's Docker network name, if any.
 func (d *DockerIsolator) NetworkName() string {
 	return d.networkName
 }

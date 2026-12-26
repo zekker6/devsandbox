@@ -63,7 +63,7 @@ The check runs as a pre-flight before the sandbox is started, by applying the re
 a host that cannot enforce it the launch fails immediately with `proxy mode needs an enforceable egress lockdown`, naming
 the missing piece - not after pasta and bwrap have already started, and never with the workload running.
 
-> **Other backends:** The Docker backend does NOT require pasta - it uses per-session Docker networks instead. The krun
+> **Other backends:** The Docker backend does NOT require pasta - it uses per-project Docker networks instead. The krun
 > backend requires a system-installed pasta (podman networking; the embedded binary does not satisfy podman) plus `nft`
 > or `iptables` for its egress lockdown. See [Backend-Specific Behavior](#backend-specific-behavior).
 
@@ -261,12 +261,13 @@ krun without proxy mode.
 ### Docker backend
 
 - **Enforcement**: **Advisory only** - proxy environment variables, no network-level enforcement
-- **Network isolation**: A per-session Docker network is created (no pasta required)
+- **Network isolation**: A Docker network is created for each project (no pasta required). It is removed with the last
+  session, or together with the [kept container](sandboxing.md#container-persistence)
 - **Gateway address**: `host.docker.internal` (Docker's built-in host access)
 - **CA certificate path** (inside container): `/etc/ssl/certs/devsandbox-ca.crt`
 - **Requirement**: Docker daemon running (no additional dependencies)
 
-The per-session network separates sandboxes from each other, but it is an ordinary bridge network with outbound access:
+The network separates projects from each other, but it is an ordinary bridge network with outbound access:
 nothing removes the container's default route and no firewall rules are applied. Routing to the proxy comes solely from
 `HTTP_PROXY`/`HTTPS_PROXY` (plus tool-specific variants) set in the container environment. Any process that ignores those
 variables, or opens a socket directly, reaches the network without being filtered, redacted, or logged. Treat proxy mode
@@ -276,7 +277,7 @@ to hold against uncooperative code.
 | Aspect | bwrap | krun | Docker |
 | -------- | ------- | ------ | -------- |
 | Enforcement | Enforced, fail-closed (no default route + deny-by-default firewall) | Enforced, fail-closed (no default route + deny-by-default firewall) | Advisory (env vars only) |
-| Network isolation | pasta namespace | pasta namespace around the microVM | Per-session Docker network |
+| Network isolation | pasta namespace | pasta namespace around the microVM | Per-project Docker network |
 | Gateway IP | `10.0.2.2` | `10.0.2.2` | `host.docker.internal` |
 | CA cert location | `/tmp/devsandbox-ca.crt` | `/etc/ssl/certs/devsandbox-ca.crt` | `/etc/ssl/certs/devsandbox-ca.crt` |
 | Extra dependency | passt/pasta (embedded), `nft`/`iptables` | podman + krun, system pasta, `nft`/`iptables` | None (Docker only) |

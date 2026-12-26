@@ -1148,7 +1148,7 @@ Container creation, deletion, and image manipulation are blocked by the proxy fi
 ### Known Limitations (Docker)
 
 - **No pasta network**: Network isolation uses HTTP_PROXY instead of pasta
-- **Proxy filtering**: Proxy mode with request filtering is supported via per-session Docker networks
+- **Proxy filtering**: Proxy mode with request filtering is supported via per-project Docker networks
 - **.env hiding**: Uses Docker volume mounts (`-v /dev/null`) to hide `.env` files - no special privileges required
 - **macOS file performance**: Named volumes are slower than native filesystem
 - **inotify limitations**: File watching may be less reliable on macOS
