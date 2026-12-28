@@ -128,13 +128,19 @@ func TestRunInvocation_HandsOverPrivateArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer removeSecretArgsFile(file)
+	defer removePrivateFile(file)
 
-	fakeBwrap := filepath.Join(t.TempDir(), "bwrap")
-	if err := os.WriteFile(fakeBwrap, []byte("#!/bin/sh\nprintf '%s ' \"$@\"; echo; cat <&3\n"), 0o755); err != nil {
+	filter, err := writePrivateFile([]byte("filter\x00bytes"))
+	if err != nil {
 		t.Fatal(err)
 	}
-	prog, args, err := runInvocation(cgroups.Limits{}, fakeBwrap, []string{"--clearenv"}, file, []string{"/bin/sh", "-l"})
+	defer removePrivateFile(filter)
+
+	fakeBwrap := filepath.Join(t.TempDir(), "bwrap")
+	if err := os.WriteFile(fakeBwrap, []byte("#!/bin/sh\nprintf '%s ' \"$@\"; echo; cat <&3; cat <&4\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	prog, args, err := runInvocation(cgroups.Limits{}, fakeBwrap, []string{"--clearenv"}, launchFiles{filter: filter, secretArgs: file}, []string{"/bin/sh", "-l"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +151,7 @@ func TestRunInvocation_HandsOverPrivateArgs(t *testing.T) {
 	if err != nil {
 		t.Fatalf("%v\n%s", err, out)
 	}
-	if want := "--clearenv --args 3 -- /bin/sh -l \n--setenv\x00DB_PASSWORD\x00" + secret + "\x00"; string(out) != want {
+	if want := "--clearenv --seccomp 4 --args 3 -- /bin/sh -l \n--setenv\x00DB_PASSWORD\x00" + secret + "\x00filter\x00bytes"; string(out) != want {
 		t.Errorf("bwrap got %q, want %q", out, want)
 	}
 	if _, err := os.Stat(file); !os.IsNotExist(err) {

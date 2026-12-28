@@ -167,19 +167,15 @@ func bwrapCmdline(bwrapArgs, shellCmd []string) []string {
 // runInvocation returns the program and the arguments after argv[0], which
 // exec.Command derives from the program path itself.
 //
-// secretArgsFile is the private argument file written by writeSecretArgs, or
-// empty. With one, a shell opens it for bwrap the way the pasta wrapper does and
-// then execs bwrap, so the PID stays the launched process' own.
-func runInvocation(limits cgroups.Limits, bwrapPath string, bwrapArgs []string, secretArgsFile string, shellCmd []string) (string, []string, error) {
-	if secretArgsFile == "" {
-		return wrapLimits(limits, bwrapPath, bwrapCmdline(bwrapArgs, shellCmd))
-	}
-	rmPath, err := resolveSecretArgsRM(exec.LookPath)
+// A shell opens files for bwrap the way the pasta wrapper does and then execs
+// bwrap, so the PID stays the launched process' own.
+func runInvocation(limits cgroups.Limits, bwrapPath string, bwrapArgs []string, files launchFiles, shellCmd []string) (string, []string, error) {
+	script, positional, bwrapOpts, err := files.wrap(`exec "$@"`)
 	if err != nil {
 		return "", nil, err
 	}
-	args := []string{"-c", secretArgsPrologue + `exec "$@"`, "_", secretArgsFile, rmPath, bwrapPath}
-	args = append(args, bwrapCmdline(slices.Concat(bwrapArgs, []string{"--args", secretArgsFD}), shellCmd)...)
+	args := slices.Concat([]string{"-c", script, "_"}, positional, []string{bwrapPath},
+		bwrapCmdline(slices.Concat(bwrapArgs, bwrapOpts), shellCmd))
 	return wrapLimits(limits, "/bin/sh", args)
 }
 
@@ -202,16 +198,13 @@ func ExecRun(limits cgroups.Limits, bwrapArgs, secretArgs, shellCmd []string, on
 		return fmt.Errorf("bwrap not available: %w", err)
 	}
 
-	secretArgsFile := ""
-	if len(secretArgs) > 0 {
-		secretArgsFile, err = writeSecretArgs(secretArgs)
-		if err != nil {
-			return err
-		}
-		defer removeSecretArgsFile(secretArgsFile)
+	files, err := writeLaunchFiles(secretArgs)
+	if err != nil {
+		return err
 	}
+	defer files.remove()
 
-	prog, args, err := runInvocation(limits, bwrapPath, bwrapArgs, secretArgsFile, shellCmd)
+	prog, args, err := runInvocation(limits, bwrapPath, bwrapArgs, files, shellCmd)
 	if err != nil {
 		return err
 	}
@@ -273,10 +266,9 @@ func forwardSignals(p *os.Process) func() {
 type SandboxProcess struct {
 	Cmd          *exec.Cmd
 	NamespacePID int // PID inside the sandbox network namespace
-	// secretArgsFile is the file the wrapper hands bwrap through --args. The
-	// wrapper unlinks it once opened; this copy of the path covers a wrapper
-	// that died before reaching that line.
-	secretArgsFile string
+	// files are what the wrapper opened for bwrap, removed when the sandbox
+	// exits.
+	files launchFiles
 }
 
 // NamespacePath returns the /proc path to the sandbox network namespace.
@@ -299,7 +291,7 @@ func (p *SandboxProcess) Pid() int {
 // Wait waits for the sandbox process to exit.
 func (p *SandboxProcess) Wait() error {
 	err := p.Cmd.Wait()
-	removeSecretArgsFile(p.secretArgsFile)
+	p.files.remove()
 	return err
 }
 
@@ -385,57 +377,60 @@ func SweepSecretArgs(root string) (int, error) {
 }
 
 // writeSecretArgs writes args NUL-separated - the form bwrap's --args reads -
-// to a fresh 0600 file under the devsandbox state directory and returns its
-// path. That directory is chosen for the same reason as the egress marker's:
-// the sandbox repoints XDG_STATE_HOME at its synthetic home, and $TMPDIR may
-// be a directory bound read-write into the sandbox, so neither a running
-// session nor another local user can read or swap the file.
+// to a private file and returns its path.
 func writeSecretArgs(args []string) (string, error) {
-	home, err := os.UserHomeDir()
-	if err != nil && os.Getenv("XDG_STATE_HOME") == "" {
-		return "", fmt.Errorf("resolve the home directory for the private bwrap arguments: %w", err)
-	}
-	dir := SecretArgsRoot(home)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return "", fmt.Errorf("create the private bwrap argument directory %s: %w", dir, err)
-	}
-	if _, err := SweepSecretArgs(dir); err != nil {
-		fmt.Fprintf(os.Stderr, "devsandbox: a private bwrap argument file of an earlier launch could not be removed: %v\n", err)
-	}
-	f, err := os.CreateTemp(dir, strconv.Itoa(os.Getpid())+"-*")
-	if err != nil {
-		return "", fmt.Errorf("create the private bwrap argument file: %w", err)
-	}
 	var b strings.Builder
 	for _, arg := range args {
 		if strings.ContainsRune(arg, 0) {
-			_ = f.Close()
-			removeSecretArgsFile(f.Name())
 			return "", fmt.Errorf("private bwrap argument %q contains a NUL byte", arg)
 		}
 		b.WriteString(arg)
 		b.WriteByte(0)
 	}
-	if _, err := f.WriteString(b.String()); err != nil {
+	return writePrivateFile([]byte(b.String()))
+}
+
+// writePrivateFile writes data to a fresh 0600 file under the devsandbox state
+// directory and returns its path. That directory is chosen for the same reason
+// as the egress marker's: the sandbox repoints XDG_STATE_HOME at its synthetic
+// home, and $TMPDIR may be a directory bound read-write into the sandbox, so
+// neither a running session nor another local user can read or swap the file.
+func writePrivateFile(data []byte) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil && os.Getenv("XDG_STATE_HOME") == "" {
+		return "", fmt.Errorf("resolve the home directory for the private bwrap files: %w", err)
+	}
+	dir := SecretArgsRoot(home)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("create the private bwrap file directory %s: %w", dir, err)
+	}
+	if _, err := SweepSecretArgs(dir); err != nil {
+		fmt.Fprintf(os.Stderr, "devsandbox: a private bwrap file of an earlier launch could not be removed: %v\n", err)
+	}
+	f, err := os.CreateTemp(dir, strconv.Itoa(os.Getpid())+"-*")
+	if err != nil {
+		return "", fmt.Errorf("create a private bwrap file: %w", err)
+	}
+	if _, err := f.Write(data); err != nil {
 		_ = f.Close()
-		removeSecretArgsFile(f.Name())
-		return "", fmt.Errorf("write the private bwrap argument file: %w", err)
+		removePrivateFile(f.Name())
+		return "", fmt.Errorf("write the private bwrap file: %w", err)
 	}
 	if err := f.Close(); err != nil {
-		removeSecretArgsFile(f.Name())
-		return "", fmt.Errorf("write the private bwrap argument file: %w", err)
+		removePrivateFile(f.Name())
+		return "", fmt.Errorf("write the private bwrap file: %w", err)
 	}
 	return f.Name(), nil
 }
 
-// removeSecretArgsFile unlinks path, tolerating the wrapper having done so
-// first. An empty path means no file was written.
-func removeSecretArgsFile(path string) {
+// removePrivateFile unlinks path, tolerating the wrapper having done so first.
+// An empty path means no file was written.
+func removePrivateFile(path string) {
 	if path == "" {
 		return
 	}
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		fmt.Fprintf(os.Stderr, "devsandbox: remove the private bwrap argument file %s: %v\n", path, err)
+		fmt.Fprintf(os.Stderr, "devsandbox: remove the private bwrap file %s: %v\n", path, err)
 	}
 }
 
@@ -473,12 +468,9 @@ func StartWithPasta(limits cgroups.Limits, bwrapArgs, secretArgs []string, shell
 		return nil, fmt.Errorf("bwrap not available: %w", err)
 	}
 
-	secretArgsFile := ""
-	if len(secretArgs) > 0 {
-		secretArgsFile, err = writeSecretArgs(secretArgs)
-		if err != nil {
-			return nil, err
-		}
+	files, err := writeLaunchFiles(secretArgs)
+	if err != nil {
+		return nil, err
 	}
 
 	// Use --map-host-loopback if supported.
@@ -489,9 +481,9 @@ func StartWithPasta(limits cgroups.Limits, bwrapArgs, secretArgs []string, shell
 		supportsMapHostLoopback = pastaSupportsMapHostLoopback(pastaPath)
 	}
 
-	prog, args, err := pastaInvocation(limits, pastaPath, bwrapPath, bwrapArgs, secretArgsFile, shellCmd, portForwardArgs, supportsMapHostLoopback, lockdown, tools)
+	prog, args, err := pastaInvocation(limits, pastaPath, bwrapPath, bwrapArgs, files, shellCmd, portForwardArgs, supportsMapHostLoopback, lockdown, tools)
 	if err != nil {
-		removeSecretArgsFile(secretArgsFile)
+		files.remove()
 		return nil, err
 	}
 
@@ -504,7 +496,7 @@ func StartWithPasta(limits cgroups.Limits, bwrapArgs, secretArgs []string, shell
 	cmd.Env = os.Environ()
 
 	if err := cmd.Start(); err != nil {
-		removeSecretArgsFile(secretArgsFile)
+		files.remove()
 		return nil, fmt.Errorf("failed to start pasta/bwrap: %w", err)
 	}
 
@@ -517,7 +509,7 @@ func StartWithPasta(limits cgroups.Limits, bwrapArgs, secretArgs []string, shell
 	if err != nil {
 		_ = cmd.Process.Kill()
 		waitErr := cmd.Wait()
-		removeSecretArgsFile(secretArgsFile)
+		files.remove()
 		// A lockdown that aborts before the child is observable exits the wrapper
 		// with LockdownExitCode, and that status is the only evidence of what
 		// happened. Discarding it here reports an unapplied security control as a
@@ -531,17 +523,17 @@ func StartWithPasta(limits cgroups.Limits, bwrapArgs, secretArgs []string, shell
 	}
 
 	return &SandboxProcess{
-		Cmd:            cmd,
-		NamespacePID:   namespacePID,
-		secretArgsFile: secretArgsFile,
+		Cmd:          cmd,
+		NamespacePID: namespacePID,
+		files:        files,
 	}, nil
 }
 
 // pastaInvocation returns the program and the arguments after argv[0] for the
 // proxy launch path, where pasta is the outermost process and therefore the one
 // the scope must contain.
-func pastaInvocation(limits cgroups.Limits, pastaPath, bwrapPath string, bwrapArgs []string, secretArgsFile string, shellCmd, portForwardArgs []string, mapHostLoopback bool, lockdown egress.Lockdown, tools egress.Tools) (string, []string, error) {
-	args, err := pastaCmdline(bwrapPath, bwrapArgs, secretArgsFile, shellCmd, portForwardArgs, mapHostLoopback, lockdown, tools)
+func pastaInvocation(limits cgroups.Limits, pastaPath, bwrapPath string, bwrapArgs []string, files launchFiles, shellCmd, portForwardArgs []string, mapHostLoopback bool, lockdown egress.Lockdown, tools egress.Tools) (string, []string, error) {
+	args, err := pastaCmdline(bwrapPath, bwrapArgs, files, shellCmd, portForwardArgs, mapHostLoopback, lockdown, tools)
 	if err != nil {
 		return "", nil, err
 	}
@@ -568,9 +560,9 @@ func pastaStartTimeout(limits cgroups.Limits) time.Duration {
 // secretArgsFile is the private argument file written by writeSecretArgs: the
 // wrapper gets secretArgsPrologue, the file, and the absolute rm path.
 // bwrap gets `--args 3` after bwrapArgs so the file's entries apply last.
-func pastaCmdline(bwrapPath string, bwrapArgs []string, secretArgsFile string, shellCmd, portForwardArgs []string, mapHostLoopback bool, lockdown egress.Lockdown, tools egress.Tools) ([]string, error) {
+func pastaCmdline(bwrapPath string, bwrapArgs []string, files launchFiles, shellCmd, portForwardArgs []string, mapHostLoopback bool, lockdown egress.Lockdown, tools egress.Tools) ([]string, error) {
 	// Build pasta command with network isolation:
-	// pasta --config-net [-4] [--map-host-loopback 10.0.2.2] -f -- sh -c '...' _ [argsfile] bwrap [args] [--args 3] -- shell
+	// pasta --config-net [-4] [--map-host-loopback 10.0.2.2] -f -- sh -c '...' _ filter [argsfile rm] bwrap [args] --seccomp 4 [--args 3] -- shell
 	//
 	// --config-net: Configure tap interface in namespace (required for network to work)
 	// -4: IPv4 only, emitted with the lockdown (see below)
@@ -639,23 +631,15 @@ func pastaCmdline(bwrapPath string, bwrapArgs []string, secretArgsFile string, s
 
 	args = append(args, "-f") // Foreground mode
 	args = append(args, "--")
-	var rmPath string
-	if secretArgsFile != "" {
-		rmPath, err = resolveSecretArgsRM(exec.LookPath)
-		if err != nil {
-			return nil, err
-		}
-		wrapperScript = secretArgsPrologue + wrapperScript
+	wrapperScript, positional, bwrapOpts, err := files.wrap(wrapperScript)
+	if err != nil {
+		return nil, err
 	}
 	args = append(args, "sh", "-c", wrapperScript, "_") // Wrapper to capture PID and delete default route
-	if secretArgsFile != "" {
-		args = append(args, secretArgsFile, rmPath)
-	}
+	args = append(args, positional...)
 	args = append(args, bwrapPath)
 	args = append(args, bwrapArgs...)
-	if secretArgsFile != "" {
-		args = append(args, "--args", secretArgsFD)
-	}
+	args = append(args, bwrapOpts...)
 	args = append(args, "--")
 	args = append(args, shellCmd...)
 

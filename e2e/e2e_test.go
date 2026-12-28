@@ -356,6 +356,42 @@ func TestSandbox_SSHBlocked(t *testing.T) {
 	}
 }
 
+// TestSandbox_TerminalInputRefused checks the filter that stops sandboxed code
+// from putting input into the host terminal. TIOCSTI is request 0x5412. Stdin
+// is not a terminal here, so without the filter the call fails with ENOTTY;
+// the filter refuses it first, with EPERM (1).
+//
+// The two launch paths give bwrap the filter through different wrappers, so
+// each has a case.
+func TestSandbox_TerminalInputRefused(t *testing.T) {
+	if _, err := exec.LookPath("perl"); err != nil {
+		t.Skip("perl not available")
+	}
+	probe := []string{"perl", "-e", `my $c = "x"; printf "tiocsti-errno=%d.\n", ioctl(STDIN, 0x5412, $c) ? 0 : $!`}
+
+	check := func(t *testing.T, args ...string) {
+		t.Helper()
+		output, err := exec.Command(binaryPath, append(args, probe...)...).CombinedOutput()
+		if err != nil {
+			t.Fatalf("probe failed: %v\nOutput: %s", err, output)
+		}
+		if !strings.Contains(string(output), "tiocsti-errno=1.") {
+			t.Errorf("TIOCSTI in the sandbox was not refused with EPERM, output: %s", output)
+		}
+	}
+
+	t.Run("without the proxy", func(t *testing.T) {
+		if !bwrapAvailable() {
+			t.Skip("bwrap not available")
+		}
+		check(t)
+	})
+	t.Run("with the proxy", func(t *testing.T) {
+		requireProxySandbox(t)
+		check(t, "--proxy")
+	})
+}
+
 func TestSandbox_EnvFileBlocked(t *testing.T) {
 	if !bwrapAvailable() {
 		t.Skip("bwrap not available")

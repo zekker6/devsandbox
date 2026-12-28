@@ -225,10 +225,10 @@ var catalogue = []Location{
 		Path:  func(t Target) string { return probecache.Dir(t.HomeDir) },
 		Sweep: func(t Target) (int, error) { return probecache.Sweep(probecache.Dir(t.HomeDir)) },
 	},
-	// Private bwrap arguments: one 0600 file per bwrap launch with values that
-	// must stay off command lines, named by pid. The wrapper unlinks it before
-	// bwrap starts; a kill before that strands secrets. Every launch that writes
-	// one sweeps too. A file goes once its pid is dead or after 24 hours, which
+	// Private bwrap arguments: per bwrap launch, one 0600 file with the terminal
+	// filter and one with values that must stay off command lines, named by pid.
+	// The wrapper unlinks the second before bwrap starts; a kill before that
+	// strands secrets. Every launch that writes one sweeps too. A file goes once its pid is dead or after 24 hours, which
 	// no launch needs it for, so a recycled pid does not keep it.
 	{
 		Name:  "private bwrap arguments",

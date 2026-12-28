@@ -70,24 +70,30 @@ var (
 	testBwrapArgs = []string{"--unshare-pid", "--bind", "/src", "/src"}
 	testShellCmd  = []string{"bash", "-lc", "echo hi"}
 	testLimits    = cgroups.Limits{Memory: "4g", CPUs: "2", PIDs: 64}
+	testFiles     = launchFiles{filter: "/state/devsandbox/bwrap-args/1-filter"}
 )
 
 // The opt-in guarantee: with no limits configured, every launch path must
-// produce byte-for-byte the argv it produced before scopes existed. This is
-// spelled out as a literal rather than derived, so a change to the assembly
-// cannot quietly redefine what "unchanged" means.
+// produce byte-for-byte the argv it produces without scopes. This is spelled
+// out as a literal rather than derived, so a change to the assembly cannot
+// quietly redefine what "unchanged" means. The shell wrapper and --seccomp are
+// part of every launch: they give bwrap the terminal filter.
 func TestInvocationsUnlimitedAreUnchanged(t *testing.T) {
 	withFakeWrap(t)
 
-	wantArgs := []string{"--unshare-pid", "--bind", "/src", "/src", "--", "bash", "-lc", "echo hi"}
+	wantArgs := []string{
+		"-c", filterPrologue + `exec "$@"`, "_", testFiles.filter,
+		"/opt/bwrap", "--unshare-pid", "--bind", "/src", "/src", "--seccomp", filterFD,
+		"--", "bash", "-lc", "echo hi",
+	}
 
 	t.Run("run", func(t *testing.T) {
-		prog, args, err := runInvocation(cgroups.Limits{}, "/opt/bwrap", testBwrapArgs, "", testShellCmd)
+		prog, args, err := runInvocation(cgroups.Limits{}, "/opt/bwrap", testBwrapArgs, testFiles, testShellCmd)
 		if err != nil {
 			t.Fatalf("runInvocation() error: %v", err)
 		}
-		if prog != "/opt/bwrap" {
-			t.Errorf("program = %q, want the bwrap path unchanged", prog)
+		if prog != "/bin/sh" {
+			t.Errorf("program = %q, want the shell that opens the filter for bwrap", prog)
 		}
 		if !slices.Equal(args, wantArgs) {
 			t.Errorf("args = %v, want %v", args, wantArgs)
@@ -100,7 +106,7 @@ func TestInvocationsUnlimitedAreUnchanged(t *testing.T) {
 	// change without notice; the wrapper script is the one element matched
 	// loosely, since it is a formatted block rather than a flag.
 	t.Run("pasta", func(t *testing.T) {
-		prog, args, err := pastaInvocation(cgroups.Limits{}, "/opt/pasta", "/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, false, egress.Lockdown{}, egress.Tools{})
+		prog, args, err := pastaInvocation(cgroups.Limits{}, "/opt/pasta", "/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, false, egress.Lockdown{}, egress.Tools{})
 		if err != nil {
 			t.Fatalf("pastaInvocation() error: %v", err)
 		}
@@ -111,14 +117,17 @@ func TestInvocationsUnlimitedAreUnchanged(t *testing.T) {
 		const scriptIdx = 4
 		wantPasta := []string{
 			"--config-net", "-f", "--",
-			"sh", "-c", "<wrapper script>", "_",
-			"/opt/bwrap", "--unshare-pid", "--bind", "/src", "/src",
+			"sh", "-c", "<wrapper script>", "_", testFiles.filter,
+			"/opt/bwrap", "--unshare-pid", "--bind", "/src", "/src", "--seccomp", filterFD,
 			"--", "bash", "-lc", "echo hi",
 		}
 		got := slices.Clone(args)
 		if len(got) > scriptIdx+1 {
 			if !strings.Contains(got[scriptIdx+1], "ip route del default") {
 				t.Errorf("wrapper script = %q, want the route surgery", got[scriptIdx+1])
+			}
+			if !strings.HasPrefix(got[scriptIdx+1], filterPrologue) {
+				t.Errorf("wrapper script = %q, want it to open the terminal filter first", got[scriptIdx+1])
 			}
 			got[scriptIdx+1] = "<wrapper script>"
 		}
@@ -141,11 +150,11 @@ func TestRunInvocationCarriesNoArgv0(t *testing.T) {
 		wantProg string
 		argv0    string
 	}{
-		{name: "unlimited", limits: cgroups.Limits{}, wantProg: "/opt/bwrap", argv0: "bwrap"},
+		{name: "unlimited", limits: cgroups.Limits{}, wantProg: "/bin/sh", argv0: "sh"},
 		{name: "limited", limits: testLimits, wantProg: fakeSystemdRun, argv0: "systemd-run"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			prog, args, err := runInvocation(tc.limits, "/opt/bwrap", testBwrapArgs, "", testShellCmd)
+			prog, args, err := runInvocation(tc.limits, "/opt/bwrap", testBwrapArgs, testFiles, testShellCmd)
 			if err != nil {
 				t.Fatalf("runInvocation() error: %v", err)
 			}
@@ -162,21 +171,24 @@ func TestRunInvocationCarriesNoArgv0(t *testing.T) {
 func TestInvocationsLimitedCarryTheScopePrefix(t *testing.T) {
 	withFakeWrap(t)
 
-	t.Run("run wraps bwrap", func(t *testing.T) {
-		prog, args, err := runInvocation(testLimits, "/opt/bwrap", testBwrapArgs, "", testShellCmd)
+	t.Run("run wraps the shell that execs bwrap", func(t *testing.T) {
+		prog, args, err := runInvocation(testLimits, "/opt/bwrap", testBwrapArgs, testFiles, testShellCmd)
 		if err != nil {
 			t.Fatalf("runInvocation() error: %v", err)
 		}
 		if prog != fakeSystemdRun {
 			t.Errorf("program = %q, want %q", prog, fakeSystemdRun)
 		}
-		assertWrapped(t, args, "/opt/bwrap")
+		assertWrapped(t, args, "/bin/sh")
+		if !slices.Contains(args, "/opt/bwrap") {
+			t.Errorf("args must still carry the bwrap path: %v", args)
+		}
 	})
 
 	// On the proxy path pasta is the outermost process, so pasta - not bwrap -
 	// is what the scope has to contain.
 	t.Run("pasta wraps pasta, not bwrap", func(t *testing.T) {
-		prog, args, err := pastaInvocation(testLimits, "/opt/pasta", "/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, false, egress.Lockdown{}, egress.Tools{})
+		prog, args, err := pastaInvocation(testLimits, "/opt/pasta", "/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, false, egress.Lockdown{}, egress.Tools{})
 		if err != nil {
 			t.Fatalf("pastaInvocation() error: %v", err)
 		}
@@ -212,7 +224,7 @@ func TestInvocationsPropagateWrapErrors(t *testing.T) {
 	withFailingWrap(t, wantErr)
 
 	t.Run("run", func(t *testing.T) {
-		prog, args, err := runInvocation(testLimits, "/opt/bwrap", testBwrapArgs, "", testShellCmd)
+		prog, args, err := runInvocation(testLimits, "/opt/bwrap", testBwrapArgs, testFiles, testShellCmd)
 		if !errors.Is(err, wantErr) {
 			t.Fatalf("runInvocation() error = %v, want %v", err, wantErr)
 		}
@@ -222,7 +234,7 @@ func TestInvocationsPropagateWrapErrors(t *testing.T) {
 	})
 
 	t.Run("pasta", func(t *testing.T) {
-		if _, _, err := pastaInvocation(testLimits, "/opt/pasta", "/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, false, egress.Lockdown{}, egress.Tools{}); !errors.Is(err, wantErr) {
+		if _, _, err := pastaInvocation(testLimits, "/opt/pasta", "/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, false, egress.Lockdown{}, egress.Tools{}); !errors.Is(err, wantErr) {
 			t.Fatalf("pastaInvocation() error = %v, want %v", err, wantErr)
 		}
 	})
@@ -232,7 +244,7 @@ func TestInvocationsPropagateWrapErrors(t *testing.T) {
 // assembly assertions below stay readable.
 func mustPastaCmdline(t *testing.T, portForwardArgs []string, mapHostLoopback bool, lockdown egress.Lockdown) []string {
 	t.Helper()
-	args, err := pastaCmdline("/opt/bwrap", testBwrapArgs, "", testShellCmd, portForwardArgs, mapHostLoopback, lockdown, testEgressTools)
+	args, err := pastaCmdline("/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, portForwardArgs, mapHostLoopback, lockdown, testEgressTools)
 	if err != nil {
 		t.Fatalf("pastaCmdline() error: %v", err)
 	}
@@ -363,8 +375,8 @@ func TestPastaCmdlineLockdownReplacesOnlyTheWrapperScript(t *testing.T) {
 	want := []string{
 		"--config-net", "-4", "--map-host-loopback", network.PastaGatewayIP,
 		"-t", "3000", "-T", "5000", "-U", "none", "-f", "--",
-		"sh", "-c", "<lockdown script>", "_",
-		"/opt/bwrap", "--unshare-pid", "--bind", "/src", "/src",
+		"sh", "-c", "<lockdown script>", "_", testFiles.filter,
+		"/opt/bwrap", "--unshare-pid", "--bind", "/src", "/src", "--seccomp", filterFD,
 		"--", "bash", "-lc", "echo hi",
 	}
 	script := args[scriptIdx]
@@ -397,7 +409,7 @@ func TestPastaCmdlineLockdownFailsClosed(t *testing.T) {
 	// its result discarded. Rendering anyway would emit bare binary names, which
 	// is the silent non-application the absolute paths exist to prevent.
 	t.Run("unresolved tools", func(t *testing.T) {
-		args, err := pastaCmdline("/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, true, testLockdown, egress.Tools{})
+		args, err := pastaCmdline("/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, true, testLockdown, egress.Tools{})
 		if !errors.Is(err, egress.ErrNoIPBinary) {
 			t.Fatalf("pastaCmdline() error = %v, want %v", err, egress.ErrNoIPBinary)
 		}
@@ -407,7 +419,7 @@ func TestPastaCmdlineLockdownFailsClosed(t *testing.T) {
 	})
 
 	t.Run("no firewall backend", func(t *testing.T) {
-		args, err := pastaCmdline("/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, true, testLockdown,
+		args, err := pastaCmdline("/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, true, testLockdown,
 			egress.Tools{IP: "/usr/sbin/ip"})
 		if !errors.Is(err, egress.ErrNoFirewallBackend) {
 			t.Fatalf("pastaCmdline() error = %v, want %v", err, egress.ErrNoFirewallBackend)
@@ -421,7 +433,7 @@ func TestPastaCmdlineLockdownFailsClosed(t *testing.T) {
 	// safe outcome, since the alternative is a sandbox with no path to the proxy
 	// and no explanation.
 	t.Run("zero proxy port", func(t *testing.T) {
-		_, err := pastaCmdline("/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, true,
+		_, err := pastaCmdline("/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, true,
 			egress.Lockdown{Enabled: true, Gateway: network.PastaGatewayIP, ProxyPort: 0, ReadyFile: "/run/devsandbox-test/applied"}, testEgressTools)
 		if err == nil {
 			t.Fatal("pastaCmdline() error = nil, want a refusal for an invalid proxy port")
@@ -436,7 +448,7 @@ func TestPastaCmdlineLockdownFailsClosed(t *testing.T) {
 	// that option produces a sandbox that can reach nothing and says nothing about
 	// why, so the launch must be refused with the prerequisite named.
 	t.Run("no map-host-loopback support", func(t *testing.T) {
-		args, err := pastaCmdline("/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, false, testLockdown, testEgressTools)
+		args, err := pastaCmdline("/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, false, testLockdown, testEgressTools)
 		if err == nil {
 			t.Fatal("pastaCmdline() error = nil, want a refusal without --map-host-loopback support")
 		}
@@ -451,7 +463,7 @@ func TestPastaCmdlineLockdownFailsClosed(t *testing.T) {
 	// The non-proxy path never touches the tools at all, so a host with no
 	// nft/iptables keeps launching exactly as before.
 	t.Run("no lockdown needs no tools", func(t *testing.T) {
-		if _, err := pastaCmdline("/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, true, egress.Lockdown{}, egress.Tools{}); err != nil {
+		if _, err := pastaCmdline("/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, true, egress.Lockdown{}, egress.Tools{}); err != nil {
 			t.Fatalf("pastaCmdline() error = %v, want a non-proxy launch to succeed", err)
 		}
 	})
@@ -459,7 +471,7 @@ func TestPastaCmdlineLockdownFailsClosed(t *testing.T) {
 	// The refusal above is scoped to proxy mode: an old pasta must keep launching
 	// non-proxy sandboxes, which have no gateway to map and no rules to contradict.
 	t.Run("no lockdown needs no map-host-loopback", func(t *testing.T) {
-		if _, err := pastaCmdline("/opt/bwrap", testBwrapArgs, "", testShellCmd, nil, false, egress.Lockdown{}, egress.Tools{}); err != nil {
+		if _, err := pastaCmdline("/opt/bwrap", testBwrapArgs, testFiles, testShellCmd, nil, false, egress.Lockdown{}, egress.Tools{}); err != nil {
 			t.Fatalf("pastaCmdline() error = %v, want a non-proxy launch to succeed without --map-host-loopback", err)
 		}
 	})
@@ -602,12 +614,12 @@ func TestPastaStartTimeout(t *testing.T) {
 
 // A private argument file changes three things and nothing else: the wrapper
 // gains the prologue that opens it, the wrapper gets the file and cleanup
-// program as its first two arguments, and bwrap gets `--args 3` after its argv so the
-// private entries apply last. Without a file the invocation is untouched, so
-// a non-proxy launch never depends on the mechanism.
+// program as arguments after the filter file, and bwrap gets `--args 3` after
+// its argv so the private entries apply last. Without a file the invocation
+// has none of the three, so a launch with nothing private does not depend on rm.
 func TestPastaCmdline_SecretArgsFile(t *testing.T) {
 	const file = "/state/devsandbox/bwrap-args/args-1"
-	with, err := pastaCmdline("/opt/bwrap", testBwrapArgs, file, testShellCmd, nil, true, testLockdown, testEgressTools)
+	with, err := pastaCmdline("/opt/bwrap", testBwrapArgs, launchFiles{filter: testFiles.filter, secretArgs: file}, testShellCmd, nil, true, testLockdown, testEgressTools)
 	if err != nil {
 		t.Fatalf("pastaCmdline() error: %v", err)
 	}
@@ -618,13 +630,13 @@ func TestPastaCmdline_SecretArgsFile(t *testing.T) {
 		t.Fatalf("args = %v, want an sh -c wrapper", with)
 	}
 	script := with[sh+2]
-	if !strings.HasPrefix(script, secretArgsPrologue) {
-		t.Errorf("wrapper script does not start with the private-args prologue:\n%s", script)
+	if !strings.HasPrefix(script, filterPrologue+secretArgsPrologue) {
+		t.Errorf("wrapper script does not start with the filter and private-args prologues:\n%s", script)
 	}
-	if strings.TrimPrefix(script, secretArgsPrologue) != without[slices.Index(without, "sh")+2] {
+	if strings.TrimPrefix(script, filterPrologue+secretArgsPrologue) != strings.TrimPrefix(without[slices.Index(without, "sh")+2], filterPrologue) {
 		t.Error("the prologue changed more of the wrapper than its prefix")
 	}
-	if got, want := with[sh+3:sh+6], []string{"_", file, testSecretArgsRM(t)}; !slices.Equal(got, want) {
+	if got, want := with[sh+3:sh+7], []string{"_", testFiles.filter, file, testSecretArgsRM(t)}; !slices.Equal(got, want) {
 		t.Errorf("wrapper positional args = %v, want %v", got, want)
 	}
 	bw := slices.Index(with, "/opt/bwrap")
@@ -636,11 +648,11 @@ func TestPastaCmdline_SecretArgsFile(t *testing.T) {
 	if sep < bw {
 		t.Fatalf("args = %v, want bwrap's -- separator", with)
 	}
-	if !slices.Equal(with[sep-2:sep], []string{"--args", secretArgsFD}) {
-		t.Errorf("args before bwrap's -- = %v, want [--args %s] as the last bwrap options", with[sep-2:sep], secretArgsFD)
+	if want := []string{"--seccomp", filterFD, "--args", secretArgsFD}; !slices.Equal(with[sep-4:sep], want) {
+		t.Errorf("args before bwrap's -- = %v, want %v with --args as the last bwrap option", with[sep-4:sep], want)
 	}
-	if !slices.Equal(with[bw+1:sep-2], testBwrapArgs) {
-		t.Errorf("bwrap args = %v, want %v unchanged ahead of --args", with[bw+1:sep-2], testBwrapArgs)
+	if !slices.Equal(with[bw+1:sep-4], testBwrapArgs) {
+		t.Errorf("bwrap args = %v, want %v unchanged ahead of --seccomp", with[bw+1:sep-4], testBwrapArgs)
 	}
 	if slices.Contains(without, "--args") || strings.Contains(without[slices.Index(without, "sh")+2], "exec 3<") {
 		t.Errorf("args without a file = %v, want no --args and no prologue", without)
@@ -679,8 +691,8 @@ func TestWriteSecretArgs(t *testing.T) {
 	if _, err := writeSecretArgs([]string{"--setenv", "X", "a\x00b"}); err == nil {
 		t.Error("writeSecretArgs() accepted a NUL byte, which would split the entry")
 	}
-	removeSecretArgsFile(path)
-	removeSecretArgsFile(path) // a second removal is not an error
+	removePrivateFile(path)
+	removePrivateFile(path) // a second removal is not an error
 	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("file still present after removal: %v", err)
 	}
@@ -707,7 +719,7 @@ func TestSecretArgsPrologue_HandsBwrapThePrivateArgs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer removeSecretArgsFile(file)
+	defer removePrivateFile(file)
 
 	trPath, err := exec.LookPath("tr")
 	if err != nil {

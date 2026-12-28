@@ -278,6 +278,30 @@ monitor`; `cmd/devsandbox/proxy.go` is the monitor. Three invariants, each becau
   and passes a UTF-8 C1 in the query, and a body holds any byte. It uses `termsafe.EscapeControls`, which leaves
   `"` and `\` alone so that a JSON body stays readable.
 
+## Terminal input filter
+
+The bwrap workload keeps the host terminal as its controlling terminal, because `--new-session` removes job control.
+`internal/bwrap/terminal_filter.go` generates a seccomp program that answers `EPERM` to `ioctl` with `TIOCSTI` or
+`TIOCLINUX`, and every bwrap launch gets it through `--seccomp`. Docker and krun allocate their own pty and need none.
+Four things are load-bearing:
+
+- **No launch without the filter.** `launchFiles.wrap` refuses an empty filter path, and `terminalFilter` returns an
+  error for a `GOARCH` without a table. A new architecture is a failed launch until its row exists, not an unfiltered
+  sandbox. No config key turns the filter off.
+- **The wrapper shell opens the file by path.** pasta closes every inherited descriptor, so the filter cannot be passed
+  down. That is why the launch without the proxy also runs through `/bin/sh`, and why the file is in `bwrap-args` beside
+  the private arguments, where no sandbox can write it. It is not secret, so the prologue does not `rm` it: a launch
+  with nothing private must not depend on `rm`.
+- **Compare the low 32 bits, clear the x32 bit, and name every ABI.** The kernel reads the request as 32 bits, so a
+  64-bit compare passes a request with a nonzero high word. An x32 call has `0x40000000` set in its number under
+  `AUDIT_ARCH_X86_64`. A compat call (`int 0x80`, 32-bit ARM) has another ioctl number under another arch value, and
+  that number is another call in the native ABI. So the program dispatches on the arch and answers `ENOSYS` to one it
+  does not list.
+- **`TestTerminalFilter_Kernel` is the test that proves the bytes.** The table test interprets the program in Go, which
+  covers the ABIs the host does not have, but it shares the generator's idea of the encoding. The kernel test loads the
+  same bytes on a locked thread and makes the calls. `TestTerminalFilter_UnderBwrap` does it through the real launch
+  path, and skips where `bwrap` is not on `PATH` or cannot create a user namespace.
+
 ## Session designation
 
 `internal/sandbox/lock.go` decides which bwrap launch owns a project's persistent overlay. Three lock files, and the
