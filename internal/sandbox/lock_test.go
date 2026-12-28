@@ -649,3 +649,47 @@ func TestRemoveSandboxIfIdle_KeepsSharedTmpWhileAnotherHolderIsLive(t *testing.T
 		t.Errorf("shared temp directory removed under a live session: %v", err)
 	}
 }
+
+// TestSandboxStateIsPrivate pins the modes of what the lock code creates: the
+// sandbox root, its lock files and the staging root name the user's projects
+// and hold their state, so only the owner may read them.
+func TestSandboxStateIsPrivate(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "project-0123abcd")
+
+	handle, err := AcquireSession(root)
+	if err != nil {
+		t.Fatalf("AcquireSession: %v", err)
+	}
+	assertMode(t, root, 0o700)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) == 0 {
+		t.Fatal("no lock file was created")
+	}
+	for _, entry := range entries {
+		assertMode(t, filepath.Join(root, entry.Name()), 0o600)
+	}
+	if err := handle.Release(); err != nil {
+		t.Fatal(err)
+	}
+
+	removed, err := RemoveSandboxIfIdle(root, nil)
+	if err != nil || !removed {
+		t.Fatalf("RemoveSandboxIfIdle = (%v, %v), want (true, nil)", removed, err)
+	}
+	assertMode(t, filepath.Join(base, stagingDirName), 0o700)
+}
+
+func assertMode(t *testing.T, path string, want os.FileMode) {
+	t.Helper()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := info.Mode().Perm(); got != want {
+		t.Errorf("%s has mode %o, want %o", path, got, want)
+	}
+}

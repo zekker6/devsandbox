@@ -23,6 +23,7 @@ All notable changes to this project will be documented in this file.
 
 ### Fixed
 
+- Other users on the same host could enter a sandbox's directory in `~/.local/share/devsandbox/` and read the files there that have open permissions, for example files in the sandbox home. A sandbox directory and its lock files are now accessible only to you. The next launch corrects the directory of an existing sandbox. See [Data Locations](docs/sandboxing.md#data-locations).
 - `devsandbox logs proxy` printed control characters from a request URL and, with `--body`, from request and response bodies. Code in a sandbox or a remote server could use them to change what your terminal shows. They are now shown as text, for example `\x1b`.
 - Code in a sandbox could ask herdr for a tab or a terminal in a directory inside the project, then change a symlink in that path, and the tab or terminal started outside the project. devsandbox now gives herdr the resolved path that it checked.
 - In ask mode, a remembered answer applied to every port of the host and to plain HTTP. Code in a sandbox could get your approval for `https://example.com` and then reach `http://example.com:8080` without a prompt. A remembered answer now applies to one host on one port.

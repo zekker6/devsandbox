@@ -431,7 +431,7 @@ func stageForRemoval(sandboxRoot string, when func() bool, beforeRemove func()) 
 	res := stagedRemoval{sharedPath: sharedPath, sharedErr: sharedErr}
 
 	stagingRoot := StagingDir(filepath.Dir(sandboxRoot))
-	if err := os.MkdirAll(stagingRoot, 0o755); err != nil {
+	if err := os.MkdirAll(stagingRoot, 0o700); err != nil {
 		_ = lock.Close()
 		return res, fmt.Errorf("failed to create removal staging directory: %w", err)
 	}
@@ -608,7 +608,7 @@ func acquireSharedLock(sandboxRoot, name string) (*os.File, error) {
 
 		// Reopened each attempt: a --rm teardown may have removed the directory
 		// the previous handle pointed into.
-		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o644)
+		f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
 		if err != nil {
 			// O_CREATE creates the lock file, never its parent, and the
 			// teardown renames the whole sandbox root away - so once that
@@ -618,7 +618,7 @@ func acquireSharedLock(sandboxRoot, name string) (*os.File, error) {
 			// a fresh one, which is what it would have done had it started a
 			// moment later.
 			if errors.Is(err, fs.ErrNotExist) {
-				if mkErr := os.MkdirAll(sandboxRoot, 0o755); mkErr != nil {
+				if mkErr := os.MkdirAll(sandboxRoot, 0o700); mkErr != nil {
 					return nil, fmt.Errorf("failed to recreate sandbox root: %w", mkErr)
 				}
 			}
@@ -672,7 +672,7 @@ func sameFileAt(path string, f *os.File) bool {
 // acquireExclusiveLock opens path and takes a non-blocking exclusive flock on
 // it, reporting ErrSandboxBusy when another holder has it.
 func acquireExclusiveLock(path string) (*os.File, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o644)
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open lock file: %w", err)
 	}
@@ -694,7 +694,7 @@ func IsSessionActive(sandboxRoot string) bool {
 	lockPath := filepath.Join(sandboxRoot, LockFileName)
 
 	// Try to open the lock file
-	f, err := os.OpenFile(lockPath, os.O_RDWR, 0o644)
+	f, err := os.OpenFile(lockPath, os.O_RDWR, 0o600)
 	if err != nil {
 		// File doesn't exist or can't be opened - no active session
 		return false

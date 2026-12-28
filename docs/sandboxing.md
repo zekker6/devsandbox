@@ -345,6 +345,8 @@ Sandbox data follows XDG conventions:
 
 Only `home/` is writable from inside the sandbox. `overlay/`, `run/` and `generated/` sit beside it because the host mounts or deletes what they hold, and a path the sandbox can write could be replaced with a symlink to a host directory. The sandbox sees `run/` read-only at `~/.run`.
 
+Other users on the host cannot enter a sandbox directory: devsandbox creates it with mode `0700`. A directory from an earlier version gets that mode at its next launch.
+
 A sandbox created by an earlier version kept its overlay data in `home/overlay/`. The next launch moves it to `overlay/`, and until then `devsandbox overlay migrate` reads it where it is. If that tree holds a symlink where a directory belongs, the launch stops and names the path. Inspect it and remove it to continue. If `home/overlay` itself is a symlink or a file, the launch leaves it alone, warns you once and starts with empty overlay data.
 
 > **macOS (Docker backend):** The sandbox home directory is stored as a named Docker volume rather than at the host path shown above. Use `docker volume ls | grep devsandbox` to see volumes, or `devsandbox sandboxes list` to view all sandboxes with their storage type.

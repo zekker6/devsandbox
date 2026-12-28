@@ -397,3 +397,25 @@ func TestEnsureSandboxDirs_SymlinkInSandboxHome(t *testing.T) {
 		}
 	})
 }
+
+// TestEnsureSandboxDirs_RestrictsRoot covers a root that an earlier version
+// created with 0755: a launch makes it private.
+func TestEnsureSandboxDirs_RestrictsRoot(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "sandbox")
+	if err := os.MkdirAll(root, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	cfg := &Config{SandboxRoot: root, SandboxHome: SandboxHomePath(root), ProjectDir: t.TempDir()}
+	if err := cfg.EnsureSandboxDirs(); err != nil {
+		t.Fatalf("EnsureSandboxDirs: %v", err)
+	}
+	for path, want := range map[string]os.FileMode{root: 0o700, filepath.Join(root, MetadataFile): 0o600} {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := info.Mode().Perm(); got != want {
+			t.Errorf("%s has mode %o, want %o", path, got, want)
+		}
+	}
+}

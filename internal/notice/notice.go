@@ -124,7 +124,7 @@ func setupLocked(logPath string, verbose bool, stderrOverride io.Writer) (rotate
 	state.raisedLost = 0
 
 	if logPath != "" {
-		if err := os.MkdirAll(filepath.Dir(logPath), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(logPath), 0o700); err != nil {
 			return nil, fmt.Errorf("notice: mkdir log dir: %w", err)
 		}
 		// Rotate before the append handle opens, so this process never holds

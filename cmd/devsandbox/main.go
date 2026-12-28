@@ -409,7 +409,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		}
 		cfg.SandboxHome = sandbox.SandboxHomePath(cfg.SandboxRoot)
 
-		if err := os.MkdirAll(cfg.SandboxRoot, 0o755); err != nil {
+		if err := os.MkdirAll(cfg.SandboxRoot, 0o700); err != nil {
 			return fmt.Errorf("--worktree: create sandbox root: %w", err)
 		}
 

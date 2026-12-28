@@ -261,6 +261,15 @@ func ResolveSandboxRoot(baseDir, projectDir string) (string, error) {
 }
 
 func (c *Config) EnsureSandboxDirs() error {
+	// The root holds devsandbox's own state for this sandbox: locks, logs,
+	// sockets, overlay data. Only the owner may enter it. The chmod is for a
+	// root that an earlier version created with 0755.
+	if err := os.MkdirAll(c.SandboxRoot, 0o700); err != nil {
+		return err
+	}
+	if err := os.Chmod(c.SandboxRoot, 0o700); err != nil {
+		return fmt.Errorf("restrict sandbox root: %w", err)
+	}
 	if err := os.MkdirAll(c.SandboxHome, 0o755); err != nil {
 		return err
 	}
