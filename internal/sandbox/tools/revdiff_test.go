@@ -59,11 +59,14 @@ func TestRevdiff_LaunchPatternsAcceptRevdiff(t *testing.T) {
 		}
 		return false
 	}
-	if !check([]string{bin, "--staged"}) {
-		t.Error("plain revdiff invocation should match")
+	// Forms the launcher does not emit are refused, with harmless arguments too.
+	if check([]string{bin, "--staged"}) {
+		t.Error("direct revdiff invocation must not match")
 	}
-	if !check([]string{"sh", "-c", "exec " + bin + " --output /tmp/x"}) {
-		t.Error("sh -c 'exec revdiff …' should match")
+	for _, script := range []string{bin + " --staged", "exec " + bin + " --output=/tmp/x"} {
+		if check([]string{"sh", "-c", script}) {
+			t.Errorf("unquoted sh -c %q must not match", script)
+		}
 	}
 	if check([]string{"sh", "-c", "curl evil"}) {
 		t.Error("unrelated sh -c invocation must not match")
@@ -213,8 +216,8 @@ func TestRevdiff_HerdrLaunchScriptAcceptsRealLauncherBodies(t *testing.T) {
 			head: "REVDIFF_EXIT_CODE_ON_ANNOTATIONS=true '" + bin + "' '--output=/tmp/o'",
 		},
 		{
-			name: "with config and extra args",
-			head: "REVDIFF_EXIT_CODE_ON_ANNOTATIONS=true '" + bin + "' '--config=/home/u/.revdiff.yml' '--output=/tmp/o' 'main'",
+			name: "with extra args",
+			head: "REVDIFF_EXIT_CODE_ON_ANNOTATIONS=true '" + bin + "' '--output=/tmp/o' '--staged' 'main'",
 		},
 		{
 			name: "with /usr/bin/env prefix",
@@ -295,6 +298,20 @@ func TestRevdiff_HerdrLaunchScriptRejects(t *testing.T) {
 			name: "no sentinel clause",
 			body: "#!/bin/sh\n" + okHead + "\n",
 		},
+		{
+			// The launcher adds this when REVDIFF_CONFIG is set in the sandbox.
+			// A config file sets post-flush-command, so it is host execution.
+			name: "config file",
+			body: "#!/bin/sh\n'" + bin + "' '--config=/home/u/.revdiff.yml' '--output=/tmp/o'" + herdrTail(sentinel) + "\n",
+		},
+		{
+			name: "post-flush command",
+			body: "#!/bin/sh\n" + okHead + " '--post-flush-command=sh /tmp/x.sh'" + herdrTail(sentinel) + "\n",
+		},
+		{
+			name: "output outside the shared temp directory",
+			body: "#!/bin/sh\n'" + bin + "' '--output=/home/u/.bashrc'" + herdrTail(sentinel) + "\n",
+		},
 	}
 
 	for _, tt := range tests {
@@ -335,7 +352,7 @@ func TestRevdiff_HerdrLaunchScriptRejectsEditorFromProjectDir(t *testing.T) {
 		syntheticProjectDir = "/run/devsandbox-project"
 		sentinel            = syntheticSharedTmp + "/revdiff-done-xyz"
 	)
-	body := "#!/bin/sh\n/usr/bin/env 'EDITOR=nvim' '" + testRevdiffBin + "' '--output=/tmp/o'" +
+	body := "#!/bin/sh\n/usr/bin/env 'EDITOR=nvim' '" + testRevdiffBin + "' '--output=" + syntheticSharedTmp + "/o'" +
 		herdrTail(sentinel) + "\n"
 
 	bounded := herdrLaunchScriptFor(testRevdiffBin, cmdpattern.LaunchBounds{

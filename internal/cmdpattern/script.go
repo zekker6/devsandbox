@@ -204,7 +204,7 @@ func (s ScriptPattern) matchStatement(line string) (ScriptMatch, bool) {
 // then the KEY=VAL assignments hostExecEnv accepts, then the program and its
 // arguments, then an optional stderr redirect.
 func (s ScriptPattern) matchHead(head string) (ScriptMatch, bool) {
-	head = strings.TrimSpace(head)
+	head = trimBlanks(head)
 
 	toks, ok := tokenizeScriptHead(head)
 	if !ok {

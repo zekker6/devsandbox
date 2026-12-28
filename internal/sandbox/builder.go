@@ -10,11 +10,13 @@ import (
 	"slices"
 	"strings"
 
+	"devsandbox/internal/cmdpattern"
 	"devsandbox/internal/config"
 	"devsandbox/internal/notice"
 	"devsandbox/internal/proxyenv"
 	"devsandbox/internal/sandbox/mounts"
 	"devsandbox/internal/sandbox/tools"
+	"devsandbox/internal/termsafe"
 )
 
 const (
@@ -62,7 +64,9 @@ type Builder struct {
 	nixUserBins    []string
 	mounts         []mountInfo
 	customMounts   map[string]mounts.Rule
-	err            error // captures errors from build steps (e.g., critical tool setup failures)
+	// skippedLinks holds the symlinks applyMountRuleSet already reported.
+	skippedLinks map[string]bool
+	err          error // captures errors from build steps (e.g., critical tool setup failures)
 	// warnedHiddenDirs deduplicates the "hidden rule matched a directory" warning
 	// across the three mount passes, keyed by absolute path.
 	warnedHiddenDirs map[string]bool
@@ -102,6 +106,7 @@ func NewBuilder(cfg *Config) *Builder {
 		args:         make([]string, 0, initialArgsCapacity),
 		mounts:       make([]mountInfo, 0, initialMountsCapacity),
 		customMounts: make(map[string]mounts.Rule),
+		skippedLinks: make(map[string]bool),
 	}
 }
 
@@ -981,8 +986,10 @@ const (
 	mountSkippedHiddenDir
 )
 
-// maxSymlinkHops bounds resolveMountRulePath's walk so a symlink cycle ends in
-// an error rather than a hang.
+// maxSymlinkHops is the number of symlinks the kernel follows in one path
+// before it answers ELOOP. Both resolvers below stop where it does: one that
+// stopped a link earlier failed the launch on a chain the kernel resolves,
+// which sandboxed code can plant at a path a rule matches.
 const maxSymlinkHops = 40
 
 // resolveMountRulePath returns a destination whose final component is not a
@@ -993,7 +1000,7 @@ const maxSymlinkHops = 40
 // spelling names a path the sandbox does not have.
 func resolveMountRulePath(path string) (string, error) {
 	current := path
-	for range maxSymlinkHops {
+	for range maxSymlinkHops + 1 {
 		info, err := os.Lstat(current)
 		if err != nil {
 			return "", err
@@ -1013,6 +1020,96 @@ func resolveMountRulePath(path string) (string, error) {
 		}
 	}
 	return "", fmt.Errorf("resolve symlink %s: too many levels of symbolic links", path)
+}
+
+// followedSymlinks resolves every symlink in path, component by component as the
+// kernel does, and returns the result together with the location of each link
+// it went through.
+func followedSymlinks(path string) (string, []string, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return "", nil, err
+	}
+	sep := string(filepath.Separator)
+	resolved := sep
+	rest := strings.Split(path, sep)
+	var links []string
+	for len(rest) > 0 {
+		name := rest[0]
+		rest = rest[1:]
+		switch name {
+		case "", ".":
+			continue
+		case "..":
+			resolved = filepath.Dir(resolved)
+			continue
+		}
+		next := filepath.Join(resolved, name)
+		info, err := os.Lstat(next)
+		if err != nil {
+			return "", nil, err
+		}
+		if info.Mode()&os.ModeSymlink == 0 {
+			resolved = next
+			continue
+		}
+		if len(links) == maxSymlinkHops {
+			return "", nil, fmt.Errorf("resolve symlink %s: too many levels of symbolic links", path)
+		}
+		dest, err := os.Readlink(next)
+		if err != nil {
+			return "", nil, fmt.Errorf("resolve symlink %s: %w", next, err)
+		}
+		links = append(links, next)
+		if filepath.IsAbs(dest) {
+			resolved = sep
+		}
+		rest = append(strings.Split(dest, sep), rest...)
+	}
+	return resolved, links, nil
+}
+
+// sandboxWritableRoots returns the host trees sandboxed code writes at the path
+// the host knows them by: the project, the shared temp directory, and every
+// path a readwrite mount rule matched. Each contributes both of its spellings,
+// which is safe because the list only ever denies; see cmdpattern.ResolveRoots.
+func (b *Builder) sandboxWritableRoots() []string {
+	roots := []string{b.cfg.ProjectDir, tools.SharedTmpPath(b.cfg.HomeDir, b.cfg.SandboxHome)}
+	for path, rule := range b.expandedCustomMounts() {
+		if rule.Mode == mounts.ModeReadWrite {
+			roots = append(roots, path)
+		}
+	}
+	return cmdpattern.ResolveRoots(roots)
+}
+
+// symlinkEscape reports whether path leaves one of roots through a symlink that
+// lies inside that root, returning the link and where the path ends up.
+//
+// A mount rule authorizes the paths its pattern matches. A symlink at such a
+// path is followed to its target, and inside a tree the sandbox writes that
+// target is the sandbox's choice: an earlier session, or a repository, leaves
+// `node_modules -> ~/.ssh` behind and the next launch binds the host's ~/.ssh
+// under a rule written for `**/node_modules`. A link that stays inside its
+// tree reaches nothing the sandbox did not already have. The root itself is not
+// a link the sandbox can plant, so a project reached through a symlinked path
+// is not an escape.
+func symlinkEscape(path string, roots []string) (link, target, root string, err error) {
+	resolved, links, err := followedSymlinks(path)
+	if err != nil {
+		return "", "", "", err
+	}
+	for _, root := range roots {
+		if cmdpattern.PathUnder(resolved, []string{root}) {
+			continue
+		}
+		for _, l := range links {
+			if isParentPath(root, l) {
+				return l, resolved, root, nil
+			}
+		}
+	}
+	return "", "", "", nil
 }
 
 // canonicalMountPath keys the applied-mount set by identity rather than by
@@ -1092,6 +1189,7 @@ func (b *Builder) applyMountRuleSet(engine *mounts.Engine, expandedPaths map[str
 
 	var hiddenFiles []string
 	var skippedDirs []skippedHiddenDir
+	writableRoots := b.sandboxWritableRoots()
 
 	for _, path := range sortPaths(paths) {
 		rule := expandedPaths[path]
@@ -1101,6 +1199,32 @@ func (b *Builder) applyMountRuleSet(engine *mounts.Engine, expandedPaths map[str
 				b.err = fmt.Errorf("apply mount rule %q: %w", rule.Pattern, err)
 			}
 			continue
+		}
+
+		// A hidden rule is followed wherever it leads: it only ever masks. Every
+		// other mode makes the target readable or writable inside the sandbox.
+		if rule.Mode != mounts.ModeHidden {
+			link, target, root, err := symlinkEscape(path, writableRoots)
+			if err != nil {
+				if !os.IsNotExist(err) && b.err == nil {
+					b.err = fmt.Errorf("apply mount rule %q: %w", rule.Pattern, err)
+				}
+				continue
+			}
+			if link != "" {
+				// Skipped, not fatal: the link is the sandbox's to plant, so an
+				// error here would let it block its own next launch at will.
+				// notice.Alert for the reason reportUnhiddenDirs gives. A relative
+				// pattern reaches this twice, once per spelling of the path.
+				if key := link + "\x00" + rule.Pattern; !b.skippedLinks[key] {
+					b.skippedLinks[key] = true
+					notice.Alert("mounts: pattern %q (mode %q) was not applied to %s: the symlink %s leads to %s, "+
+						"outside %s, the sandbox-writable directory it is in. Sandboxed code or a repository can plant such a link. "+
+						"To mount the target, add a rule that names it directly.",
+						rule.Pattern, rule.Mode, termsafe.Escape(path), termsafe.Escape(link), termsafe.Escape(target), termsafe.Escape(root))
+				}
+				continue
+			}
 		}
 
 		mountKey := canonicalMountPath(mountPath)

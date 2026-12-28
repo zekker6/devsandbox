@@ -18,18 +18,6 @@ func TestAliasesReExportMatchers(t *testing.T) {
 		want    bool
 	}{
 		{
-			name:    "shell exec accepts wrapped inner command",
-			matcher: MatchShellExec(inner),
-			args:    []string{"-c", "revdiff --output=/tmp/out"},
-			want:    true,
-		},
-		{
-			name:    "shell exec rejects chained command",
-			matcher: MatchShellExec(inner),
-			args:    []string{"-c", "revdiff && rm -rf /"},
-			want:    false,
-		},
-		{
 			name:    "sentinel form accepts touch tail",
 			matcher: MatchShellExecSentinel(inner, LaunchBounds{SharedTmp: "/tmp"}),
 			args:    []string{"-c", "'revdiff' '--output=/tmp/o'; touch '/tmp/sentinel'"},

@@ -138,6 +138,13 @@ type LaunchBounds struct {
 // Empty denies every sentinel; see sentinelAllowed.
 func (b LaunchBounds) SentinelRoot() string { return b.SharedTmp }
 
+// HostWriteAllowed reports whether path may name a file the host creates
+// because a launch asked for it, such as the launched program's output file.
+// It is the sentinel's rule, for the sentinel's reason; see sentinelAllowed.
+func (b LaunchBounds) HostWriteAllowed(path string) bool {
+	return sentinelAllowed(path, b.SentinelRoot())
+}
+
 // UntrustedRoots returns the host directories the sandbox can write at a path
 // the host itself resolves.
 //
@@ -267,39 +274,17 @@ func MatchPrefix(prefix ...string) func([]string) bool {
 // whitespace-separated argv. A script containing any of these cannot be
 // statically validated by token-splitting alone, because the real shell will
 // interpret them (command chaining, pipes, substitution, redirection, globbing,
-// escape sequences). MatchShellExec rejects any script containing these bytes
-// rather than trying to model the shell.
+// escape sequences). tokenizeScriptHead refuses a bare token containing any of
+// these bytes rather than trying to model the shell.
 const shellMeta = ";&|`$()<>*?[]{}\\\n\r\t\""
 
-// MatchShellExec returns a matcher that accepts the form ["-c", "<inner-cmd> ..."]
-// or ["-c", "exec <inner-cmd> ..."], where <inner-cmd> matches inner.
-//
-// This is used to whitelist `sh -c '<allowed-program> ...'` invocations that
-// tools wrap around their real command. Any script containing shell
-// metacharacters (see shellMeta) is rejected outright — otherwise an attacker
-// could pass `sh -c "<allowed> && <evil>"` and the inner matcher would accept
-// it even though the shell runs both commands.
-func MatchShellExec(inner CommandPattern) func([]string) bool {
-	return func(args []string) bool {
-		if len(args) != 2 || args[0] != "-c" {
-			return false
-		}
-		script := strings.TrimSpace(args[1])
-		// Strip optional leading "exec " (and any whitespace after).
-		if rest, ok := strings.CutPrefix(script, "exec "); ok {
-			script = strings.TrimLeft(rest, " ")
-		}
-		// Reject anything the shell would interpret as more than plain argv.
-		if strings.ContainsAny(script, shellMeta) {
-			return false
-		}
-		// First token of the script is the inner program name.
-		fields := strings.Fields(script)
-		if len(fields) == 0 {
-			return false
-		}
-		return inner.MatchesArgv(fields)
-	}
+// trimBlanks strips the two bytes the shell skips around a command. It is not
+// strings.TrimSpace, which also strips U+000B, U+000C, U+0085, U+00A0 and the
+// other Unicode spaces. To the shell those are word bytes: a script that opens
+// with one runs a relative path the sandbox can plant in the launch directory,
+// not the pinned program that follows it. See splitScriptLines.
+func trimBlanks(s string) string {
+	return strings.Trim(s, " \t")
 }
 
 // sentinelPathRe accepts absolute paths composed of safe filename characters.
@@ -329,6 +314,13 @@ var sentinelPathRe = regexp.MustCompile(`^(/[a-zA-Z0-9._+@=,-]+)+$`)
 // the sandbox planted and leave a swap window besides; IsCanonicalPath refuses
 // the `..` spellings that make a lexical prefix test disagree with the kernel.
 //
+// The path must be a direct child of root, not merely below it. A lexical test
+// proves nothing about a directory between root and the file: the sandbox can
+// replace that directory with a symlink after the check, and the host then
+// creates the file wherever the link points. root itself is the one component
+// the sandbox cannot replace, because it is the mount point. The launcher
+// places these files with `mktemp "$TMPDIR/…"`, and $TMPDIR is root.
+//
 // This bounds the path the script *names*, not the inode the host finally
 // writes: a link planted at the named path resolves in the launcher's own
 // shell, after every check here. What the two callers do with that differs.
@@ -344,7 +336,7 @@ func sentinelAllowed(sentinel, root string) bool {
 	if !sentinelPathRe.MatchString(sentinel) || !IsCanonicalPath(sentinel) {
 		return false
 	}
-	return strings.HasPrefix(sentinel, root+string(filepath.Separator))
+	return filepath.Dir(sentinel) == root
 }
 
 // MatchShellExecSentinel accepts the form:
@@ -369,7 +361,7 @@ func MatchShellExecSentinel(inner CommandPattern, bounds LaunchBounds) func([]st
 		if len(args) != 2 || args[0] != "-c" {
 			return false
 		}
-		script := strings.TrimSpace(args[1])
+		script := trimBlanks(args[1])
 		if rest, ok := strings.CutPrefix(script, "exec "); ok {
 			script = strings.TrimLeft(rest, " ")
 		}
@@ -379,7 +371,7 @@ func MatchShellExecSentinel(inner CommandPattern, bounds LaunchBounds) func([]st
 		if !ok {
 			return false
 		}
-		tail := strings.TrimSpace(tailRaw)
+		tail := trimBlanks(tailRaw)
 
 		// Head must parse as single-quoted argv and satisfy inner.
 		argv, ok := parseSingleQuotedArgv(head)
@@ -425,7 +417,7 @@ func MatchShellExecEnvSentinel(inner CommandPattern, bounds LaunchBounds) func([
 		if len(args) != 2 || args[0] != "-c" {
 			return false
 		}
-		script := strings.TrimSpace(args[1])
+		script := trimBlanks(args[1])
 		if rest, ok := strings.CutPrefix(script, "exec "); ok {
 			script = strings.TrimLeft(rest, " ")
 		}
@@ -433,7 +425,7 @@ func MatchShellExecEnvSentinel(inner CommandPattern, bounds LaunchBounds) func([
 		if !ok {
 			return false
 		}
-		tail := strings.TrimSpace(tailRaw)
+		tail := trimBlanks(tailRaw)
 
 		// The upstream revdiff launcher emits the `env` program unquoted:
 		//   /usr/bin/env 'EDITOR=nvim' '/path/to/revdiff' ...

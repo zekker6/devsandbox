@@ -755,6 +755,10 @@ every file under any `secrets` directory at any depth (the directory entries the
 resolves to the directory alone - `secrets/**`, `~/secrets` - hides nothing, and devsandbox warns at startup when one does.
 When a rule matches a symlink to a file, the mount is applied to the resolved target so current bubblewrap versions do not reject the symlink destination. If the rule matches both the symlink and its target, devsandbox emits the mount once.
 
+A symlink in a directory that sandboxed code can write is an exception. These directories are the project, the shared temp directory and each path that a `readwrite` rule mounts. If such a link leads out of its directory, for example `node_modules -> ~/.ssh` in the project, a `readonly`, `readwrite`, `overlay` or `tmpoverlay` rule is not applied to it and devsandbox warns at startup. To mount the target, add a rule that names it directly. A `hidden` rule still follows the link and hides the target.
+
+devsandbox does not make this check in the directory of another project, or in a tool directory that is mounted read-write, such as `~/.claude`. If a rule pattern matches paths there, a symlink in that directory selects what the rule mounts.
+
 ### Port Forwarding
 
 Forward TCP/UDP ports between host and sandbox. Requires network isolation (proxy mode).

@@ -75,6 +75,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y bubblewrap
+          # TestPortal_ProxyPolicy runs the real proxy on a private bus and skips without these.
+          sudo apt-get install -y xdg-dbus-proxy dbus-daemon dbus-bin dbus-tests
           # Install passt if available
           sudo apt-get install -y passt || echo "passt not available in apt"
 

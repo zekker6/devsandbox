@@ -117,7 +117,7 @@ func kittyLaunchPatternsFor(resolved string, bounds cmdpattern.LaunchBounds) []k
 	innerRevdiff := kittyproxy.CommandPattern{
 		Program:     "revdiff",
 		ResolvedBin: resolved,
-		ArgsMatcher: kittyproxy.MatchAny(),
+		ArgsMatcher: matchRevdiffArgs(bounds),
 	}
 
 	// The wrapping shell is pinned by spelling rather than by resolved path:
@@ -129,8 +129,6 @@ func kittyLaunchPatternsFor(resolved string, bounds cmdpattern.LaunchBounds) []k
 	// the herdr script parser accepts, for the same reason.
 	shellArgv0 := []string{"sh", "/bin/sh"}
 	shellForms := []func([]string) bool{
-		// `sh -c 'revdiff ...'` (simple wrapper, no sentinel).
-		kittyproxy.MatchShellExec(innerRevdiff),
 		// `sh -c "'revdiff' '...'; touch '<sentinel>'"` — the exact form
 		// produced by the upstream revdiff kitty launcher to signal completion
 		// back to the sandbox via a sentinel file. The sentinel is bounded to
@@ -144,9 +142,12 @@ func kittyLaunchPatternsFor(resolved string, bounds cmdpattern.LaunchBounds) []k
 		kittyproxy.MatchShellExecEnvSentinel(innerRevdiff, bounds),
 	}
 
-	// Direct revdiff invocation (no wrapping shell), then every accepted shell
-	// spelling crossed with every accepted wrapper form.
-	patterns := []kittyproxy.CommandPattern{innerRevdiff}
+	// Every accepted shell spelling crossed with every accepted wrapper form,
+	// and nothing else. A direct `revdiff ...` launch and an unquoted
+	// `sh -c 'revdiff ...'` were accepted once. The launcher emits neither, and
+	// the unquoted one split its text differently from the shell, so a quoted
+	// option was checked as a revision.
+	var patterns []kittyproxy.CommandPattern
 	for _, argv0 := range shellArgv0 {
 		for _, match := range shellForms {
 			patterns = append(patterns, kittyproxy.CommandPattern{
@@ -172,7 +173,8 @@ func (r *Revdiff) HerdrCapabilities() []herdrproxy.Capability {
 //	[/usr/bin/env 'EDITOR=…'] REVDIFF_EXIT_CODE_ON_ANNOTATIONS=true '<revdiff>' '--output=…' … [2>'<stderr>']; rc=$?; printf "%s" "$rc" > '<sentinel>'.tmp && mv -f '<sentinel>'.tmp '<sentinel>'
 //
 // The program is pinned to its resolved path for the same reason as the kitty
-// patterns, and by the same helper: see resolveRevdiffBin. A binary that cannot
+// patterns, and by the same helper: see resolveRevdiffBin. Its arguments are
+// bounded by the same table as well: see revdiffOptions. A binary that cannot
 // be resolved, or one resolving into a directory the sandbox writes, returns a
 // pattern that matches nothing, so the proxy denies every launch rather than
 // widening.
@@ -197,7 +199,7 @@ func herdrLaunchScriptFor(resolved string, bounds cmdpattern.LaunchBounds) cmdpa
 		Statement: cmdpattern.CommandPattern{
 			Program:     "revdiff",
 			ResolvedBin: resolved,
-			ArgsMatcher: cmdpattern.MatchAny(),
+			ArgsMatcher: matchRevdiffArgs(bounds),
 		},
 		// Bounds the file the trailing clause has the host write and rename
 		// into place, and the roots a program name may not resolve into. An

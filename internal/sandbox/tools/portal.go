@@ -16,8 +16,9 @@ func init() {
 	Register(&Portal{})
 }
 
-// Portal provides XDG Desktop Portal access (notifications) via xdg-dbus-proxy.
-// It launches a filtered D-Bus proxy that only exposes portal interfaces to the sandbox.
+// Portal provides XDG Desktop Portal notifications via xdg-dbus-proxy.
+// It launches a filtered D-Bus proxy that exposes the portal's Notification
+// interface to the sandbox and nothing else on the session bus.
 type Portal struct {
 	notifications bool
 	xdgRuntime    string // XDG_RUNTIME_DIR value (from host env or /run/user/<uid>)
@@ -84,20 +85,41 @@ func (p *Portal) proxySocketDir(sandboxHome string) string {
 	return filepath.Join(HostRunDir(sandboxHome), "dbus")
 }
 
+const (
+	// Every portal interface is served by this one bus name at this one object,
+	// so the name cannot be what separates notifications from the rest.
+	portalBusName     = "org.freedesktop.portal.Desktop"
+	portalObjectPath  = "/org/freedesktop/portal/desktop"
+	portalNotifyIface = "org.freedesktop.portal.Notification"
+)
+
 // buildProxyArgs constructs xdg-dbus-proxy arguments.
-// Only portal interfaces enabled in config are allowed through.
+//
+// The rules name methods, never `--talk`. TALK on the portal's bus name is the
+// whole portal API - OpenURI, Screenshot, ScreenCast, RemoteDesktop, Background,
+// FileChooser - and the portal sees the proxy, a host process, as the caller, so
+// it treats those requests as coming from an unsandboxed application. OpenURI
+// alone is a way around the egress filter.
+//
+// Properties.Get and GetAll are here because libnotify reads the interface
+// version before it will use the portal. xdg-dbus-proxy cannot filter on a
+// call's arguments, so they also return the properties of the other portal
+// interfaces: version numbers and capability flags, nothing a call can act on.
 func (p *Portal) buildProxyArgs(busAddr, socketPath string) []string {
 	args := []string{busAddr, socketPath, "--filter"}
-
-	// Always allow portal Desktop interface — it's the entry point for all portals
-	args = append(args, "--talk=org.freedesktop.portal.Desktop")
-
-	// Notification portal
-	if p.notifications {
-		args = append(args, "--talk=org.freedesktop.portal.Notification")
+	if !p.notifications {
+		return args
 	}
-
-	return args
+	rule := func(method string) string {
+		return portalBusName + "=" + method + "@" + portalObjectPath
+	}
+	return append(args,
+		"--call="+rule(portalNotifyIface+".*"),
+		"--call="+rule("org.freedesktop.DBus.Properties.Get"),
+		"--call="+rule("org.freedesktop.DBus.Properties.GetAll"),
+		// ActionInvoked, when the user clicks a notification button.
+		"--broadcast="+rule(portalNotifyIface+".*"),
+	)
 }
 
 // Start launches xdg-dbus-proxy as a background process.

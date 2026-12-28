@@ -4,6 +4,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -133,25 +134,37 @@ func TestPortal_BuildProxyArgs_AllEnabled(t *testing.T) {
 		t.Errorf("second arg should be proxy socket, got %q", args[1])
 	}
 
-	joined := strings.Join(args, " ")
-	if !strings.Contains(joined, "--filter") {
-		t.Error("expected --filter flag")
+	want := []string{
+		"--filter",
+		"--call=org.freedesktop.portal.Desktop=org.freedesktop.portal.Notification.*@/org/freedesktop/portal/desktop",
+		"--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.Get@/org/freedesktop/portal/desktop",
+		"--call=org.freedesktop.portal.Desktop=org.freedesktop.DBus.Properties.GetAll@/org/freedesktop/portal/desktop",
+		"--broadcast=org.freedesktop.portal.Desktop=org.freedesktop.portal.Notification.*@/org/freedesktop/portal/desktop",
 	}
-	if !strings.Contains(joined, "--talk=org.freedesktop.portal.Desktop") {
-		t.Error("expected portal.Desktop talk rule")
+	if !slices.Equal(args[2:], want) {
+		t.Errorf("proxy rules = %q, want %q", args[2:], want)
 	}
 }
 
-func TestPortal_BuildProxyArgs_NotificationsOnly(t *testing.T) {
-	p := &Portal{notifications: true}
-	args := p.buildProxyArgs("unix:path=/run/user/1000/bus", "/tmp/proxy.sock")
-	joined := strings.Join(args, " ")
-
-	if !strings.Contains(joined, "--talk=org.freedesktop.portal.Desktop") {
-		t.Error("expected portal.Desktop talk rule")
+// TestPortal_BuildProxyArgs_NeverGrantsTalk pins the rule shape. TALK on the
+// portal's bus name is every portal interface, OpenURI and Screenshot included,
+// so a rule set that carries it exposes far more than notifications.
+func TestPortal_BuildProxyArgs_NeverGrantsTalk(t *testing.T) {
+	for _, notifications := range []bool{true, false} {
+		p := &Portal{notifications: notifications}
+		for _, arg := range p.buildProxyArgs("unix:path=/run/user/1000/bus", "/tmp/proxy.sock") {
+			if strings.HasPrefix(arg, "--talk=") || strings.HasPrefix(arg, "--own=") {
+				t.Errorf("notifications=%v: proxy argument %q grants a whole bus name", notifications, arg)
+			}
+		}
 	}
-	if !strings.Contains(joined, "--talk=org.freedesktop.portal.Notification") {
-		t.Error("expected portal.Notification talk rule")
+}
+
+func TestPortal_BuildProxyArgs_Disabled(t *testing.T) {
+	p := &Portal{notifications: false}
+	args := p.buildProxyArgs("unix:path=/run/user/1000/bus", "/tmp/proxy.sock")
+	if !slices.Equal(args[2:], []string{"--filter"}) {
+		t.Errorf("proxy rules = %q, want only --filter", args[2:])
 	}
 }
 

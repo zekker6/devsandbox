@@ -888,7 +888,7 @@ For that, devsandbox mounts one directory read-write at an **identical path on b
 
 The path has to be the same string in both mount namespaces, because the host-side helper receives it as literal text. It is created only when an installed tool needs it - today that means only when the `revdiff` binary is on PATH.
 
-**This directory also bounds the completion sentinel.** A launch command carries the sentinel path as text, and the clause the launcher appends is not a `touch` but `printf "%s" "$rc" > '<sentinel>'.tmp && mv -f '<sentinel>'.tmp '<sentinel>'` - so a path that was only checked for *shape* let sandboxed code have the host truncate and overwrite any file the invoking user can write. The path must now sit inside this directory, and the bound is taken from the same function that produces the mount, so the two cannot drift apart. A launch for which devsandbox cannot derive the directory is denied rather than accepted unbounded. The file a herdr launch script captures the viewer's stderr into is bounded the same way, for the same reason.
+**Files that a launch makes the host write must be directly in this directory.** A revdiff launch names three such files: the completion file, the error capture and the annotations file (`--output`). devsandbox denies the launch if one of them is outside this directory or in a subdirectory of it. Without this rule, sandboxed code could make the host overwrite a file that you own. The revdiff launcher puts these files in `$TMPDIR`, which is this directory, so there is nothing for you to do unless you change `$TMPDIR` inside the sandbox.
 
 ### It is also `$TMPDIR`
 
@@ -978,11 +978,35 @@ extra_capabilities = ["list_owned"]    # additive only; launch_* entries are rej
 | `set_title_owned` | `set-window-title` scoped to windows the sandbox opened |
 | `list_owned` | `ls` - response is filtered to owned windows only |
 
-`launch_*` capabilities equal arbitrary host code execution and must be paired with command patterns declared by the tool that requests them. Shell metacharacters (`;`, `&`, `|`, `` ` ``, `$()`, `<`, `>`, etc.) in `sh -c` payloads are rejected outright.
+`launch_*` capabilities equal arbitrary host code execution and must be paired with command patterns declared by the tool that requests them. For revdiff, devsandbox accepts only the launch command that the revdiff launcher writes. A launch that you write by hand, such as `kitty @ launch revdiff` or `sh -c 'revdiff --staged'`, is denied.
 
 Command patterns also pin the program to its **resolved absolute path** (`exec.LookPath` plus symlink resolution), not just its basename. Basename matching accepted any path ending in the allowed program name, including one inside a directory the sandbox can write - and the [shared temp directory](#shared-temp-directory) is a write-through bind shared with the host at an identical path, so sandboxed code could plant its own `revdiff` there and have kitty run it on the host. If the binary cannot be resolved, every launch is denied rather than falling back.
 
 There is **no basename fallback left for any pattern.** A pattern that pins no resolved path now requires `argv[0]` to be that exact spelling, which is how the wrapping shell in `sh -c '<tool> ...'` is constrained: a shell has no single resolved path worth pinning, so only `sh` and `/bin/sh` are accepted and the host resolves them itself. The same planted-binary path applied there - `<shared temp>/sh` ends in `sh` and was accepted as the wrapper.
+
+### revdiff arguments
+
+A revdiff overlay that is started from the sandbox runs on your host. devsandbox therefore accepts only the arguments that the revdiff skill passes today (revdiff plugin 0.8.26), and denies a launch that has any other argument. This applies to kitty and to herdr.
+
+| Arguments | Rule |
+| --- | --- |
+| `--staged`, `--untracked`, `--all-files`, `--word-diff`, `--filter-unreviewed`, `--cross-file-motion`, `--stop-at-annotations`, `--start-at-change`, `--wrap`, `--collapsed` | Accepted. |
+| `--description=<text>` | Accepted. |
+| `--only=`, `--exclude=`, `--annotations=`, `--description-file=`, `--compare-old=`, `--compare-new=` | A relative path with no `..` part, or an absolute path in the project directory or the [shared temp directory](#shared-temp-directory). |
+| `--output=` | A file directly in the shared temp directory. |
+| Up to two revisions, such as `main`, `HEAD~3` or `trunk()..@` | Accepted unless the word starts with `/` or has a `..` path part. |
+| Anything else | Denied. |
+
+What you should know:
+
+- Write each option as one word: `--only=a`, not `--only a` or `-F a`.
+- A value must not start with `"`, and no argument may contain a control character.
+- An option that is not in the table denies the launch. This includes display options such as `--blame`, `--line-numbers` and `--include`. Set display options, keybindings and themes in `~/.config/revdiff/` on the host, which the overlay uses, or use the keys in the overlay.
+- If `REVDIFF_CONFIG` is set inside the sandbox, unset it there. The launcher changes it into `--config`, which is denied.
+- To review a file that is outside the project, such as `~/.claude/plans/a.md`, copy it to `$TMPDIR` in the sandbox and name the copy.
+- After an update of the revdiff plugin that passes a new option, launches are denied until a devsandbox release accepts that option.
+
+The path rules for files that revdiff reads are not a strict limit. Through a symlink in the project, or a relative path on kitty, sandboxed code can make the host's revdiff open a file outside the project. That file is shown in the overlay on your terminal, and an error message that returns to the sandbox can contain one line of it. The rule for `--output` does not have this gap.
 
 ### The environment prefix
 
@@ -1381,10 +1405,10 @@ notifications = false
 ### How It Works
 
 1. `xdg-dbus-proxy` starts as a background process, creating a filtered D-Bus socket
-2. Only `org.freedesktop.portal.Desktop` and `org.freedesktop.portal.Notification` interfaces are allowed through
+2. Only notification requests are allowed through. Sandboxed code cannot use the other portal features, such as opening a URL in your browser, screenshots, screen recording and file dialogs. One effect: a GUI program in the sandbox cannot read your desktop color scheme through the portal
 3. The proxy socket is bind-mounted into the sandbox at `$XDG_RUNTIME_DIR/.dbus-proxy/bus`
 4. `DBUS_SESSION_BUS_ADDRESS` inside the sandbox points to the proxy socket
-5. A `.flatpak-info` file is created so `xdg-desktop-portal` recognizes the sandbox as a valid Flatpak-like application
+5. A `.flatpak-info` file is created so that programs such as `notify-send` use the portal
 
 The proxy is started before the sandbox launches and stopped when the sandbox exits. Each session runs its own proxy with its own socket on the host, so starting or exiting a second session for the same project leaves a running session's notifications working.
 

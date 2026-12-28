@@ -447,7 +447,7 @@ func TestScriptPatternConfinesStderrRedirect(t *testing.T) {
 		want    bool
 	}{
 		{"inside the root", testSentinelRoot, testSentinelRoot + "/revdiff-err-1", true},
-		{"nested inside the root", testSentinelRoot, testSentinelRoot + "/sub/revdiff-err-1", true},
+		{"nested below the root", testSentinelRoot, testSentinelRoot + "/sub/revdiff-err-1", false},
 		{"host rc file", testSentinelRoot, "/home/u/.bashrc", false},
 		{"sibling of the root", testSentinelRoot, testSentinelRoot + "foo/err", false},
 		{"escaping the root", testSentinelRoot, testSentinelRoot + "/../home/u/.bashrc", false},
@@ -492,5 +492,25 @@ func TestScriptPatternRejectsRedirectSmuggledInAnArgument(t *testing.T) {
 
 	if p.MatchesBody([]byte(body)) {
 		t.Error("MatchesBody accepted a head whose redirect is inside a quoted argument, want rejected")
+	}
+}
+
+// TestScriptPatternRejectsNonShellWhitespaceBeforeProgram: the head was trimmed
+// with strings.TrimSpace, so a byte the shell reads as part of the command word
+// was dropped before the program was checked.
+func TestScriptPatternRejectsNonShellWhitespaceBeforeProgram(t *testing.T) {
+	p := revdiffScriptPattern()
+	head := "'" + testBin + "' '--output=/tmp/revdiff-output-abc'"
+	if !p.MatchesBody([]byte("#!/bin/sh\n " + head + tail("/tmp/revdiff-done-xyz") + "\n")) {
+		t.Fatal("launcher body with a leading space refused")
+	}
+	for name, sp := range map[string]string{
+		"no-break space": "\u00a0", "vertical tab": "\v", "form feed": "\f", "next line": "\u0085",
+	} {
+		t.Run(name, func(t *testing.T) {
+			if p.MatchesBody([]byte("#!/bin/sh\n" + sp + head + tail("/tmp/revdiff-done-xyz") + "\n")) {
+				t.Errorf("accepted a head that starts with %q", sp)
+			}
+		})
 	}
 }

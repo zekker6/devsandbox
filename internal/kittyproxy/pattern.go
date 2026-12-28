@@ -15,7 +15,6 @@ type (
 var (
 	MatchAny                  = cmdpattern.MatchAny
 	MatchPrefix               = cmdpattern.MatchPrefix
-	MatchShellExec            = cmdpattern.MatchShellExec
 	MatchShellExecSentinel    = cmdpattern.MatchShellExecSentinel
 	MatchShellExecEnvSentinel = cmdpattern.MatchShellExecEnvSentinel
 )
