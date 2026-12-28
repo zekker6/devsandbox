@@ -13,6 +13,7 @@ package termsafe
 
 import (
 	"strconv"
+	"strings"
 	"unicode"
 	"unicode/utf8"
 )
@@ -28,6 +29,25 @@ const ellipsis = "..."
 func Escape(s string) string {
 	q := strconv.QuoteToGraphic(s)
 	return q[1 : len(q)-1]
+}
+
+// EscapeControls is Escape for text that is shown as it was written, such as a
+// request body: it escapes the same characters, and a double quote and a
+// backslash pass through so that JSON stays readable. The result is safe to
+// print. It is not unambiguous, unlike Escape's: the four characters `\x1b`
+// written in s read the same as an escaped ESC.
+func EscapeControls(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		if strconv.IsGraphic(r) && (r != utf8.RuneError || size > 1) {
+			b.WriteString(s[i : i+size])
+		} else {
+			b.WriteString(Escape(s[i : i+size]))
+		}
+		i += size
+	}
+	return b.String()
 }
 
 // Truncate returns s when it is at most n runes long, and otherwise its first

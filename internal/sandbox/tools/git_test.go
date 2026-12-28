@@ -1014,6 +1014,93 @@ func TestGenerateSafeRepoConfig(t *testing.T) {
 			},
 		},
 		{
+			name: "url rewrite with a token in the section header",
+			input: `[url "https://x-access-token:ghs_secret@github.com/"]
+	insteadOf = https://github.com/
+[url "git@github.com:"]
+	pushInsteadOf = https://ghp_other@github.com/
+`,
+			mustContain: []string{
+				`[url "https://github.com/"]`,
+				"insteadOf = https://github.com/",
+				`[url "git@github.com:"]`,
+				"pushInsteadOf = https://github.com/",
+			},
+			mustNotContain: []string{"ghs_secret", "ghp_other", "x-access-token"},
+		},
+		{
+			name: "http extra header is dropped",
+			input: `[http "https://github.com/"]
+	extraheader = AUTHORIZATION: basic c2VjcmV0
+	sslVerify = true
+[http]
+	extraHeader = Authorization: Bearer tok_abc
+	proxy = http://user:proxypass@proxy.example:3128
+`,
+			mustContain: []string{
+				`[http "https://github.com/"]`,
+				"sslVerify = true",
+				"proxy = http://proxy.example:3128",
+			},
+			mustNotContain: []string{"c2VjcmV0", "tok_abc", "proxypass", "xtra"},
+		},
+		{
+			name: "urls outside a remote section are sanitized",
+			input: `[submodule "lib"]
+	url = https://ghp_sub@github.com/user/lib.git
+	active = true
+[lfs]
+	url = "https://lfsuser:lfspass@lfs.example/repo"
+[remote "origin"]
+	URL = https://ghp_upper@github.com/user/repo.git
+`,
+			mustContain: []string{
+				"url = https://github.com/user/lib.git",
+				"active = true",
+				`url = "https://lfs.example/repo"`,
+				"URL = https://github.com/user/repo.git",
+			},
+			mustNotContain: []string{"ghp_sub", "lfspass", "ghp_upper"},
+		},
+		{
+			name: "mail passwords are dropped",
+			input: `[sendemail]
+	smtpServer = smtp.example
+	smtpPass = mailsecret
+[imap]
+	host = imaps://imap.example
+	pass = imapsecret
+[core]
+	pass = kept
+`,
+			mustContain:    []string{"smtpServer = smtp.example", "host = imaps://imap.example", "pass = kept"},
+			mustNotContain: []string{"mailsecret", "imapsecret"},
+		},
+		{
+			name: "key on the header line and a continued value",
+			input: `[url "https://ghs_inline@github.com/"] insteadOf = https://ghp_same@github.com/
+[http "https://[::1]/"] extraHeader = Authorization: \
+	Bearer tok_continued
+	sslVerify = false
+[remote "origin"] url = https://ghp_line@github.com/user/repo.git
+`,
+			mustContain: []string{
+				`[url "https://github.com/"]`,
+				"insteadOf = https://github.com/",
+				`[http "https://[::1]/"]`,
+				"sslVerify = false",
+				"url = https://github.com/user/repo.git",
+			},
+			mustNotContain: []string{"ghs_inline", "ghp_same", "tok_continued", "Bearer", "ghp_line"},
+		},
+		{
+			name:  "a line with nothing to remove is kept byte for byte",
+			input: "[remote \"origin\"]\n\turl=https://github.com/user/repo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+			mustContain: []string{
+				"[remote \"origin\"]\n\turl=https://github.com/user/repo.git\n\tfetch = +refs/heads/*:refs/remotes/origin/*\n",
+			},
+		},
+		{
 			name:        "empty config produces empty output",
 			input:       "",
 			mustContain: []string{},

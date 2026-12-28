@@ -1518,3 +1518,89 @@ func TestDecidePaneReportAgentAcceptsGuestHomePath(t *testing.T) {
 		t.Fatalf("Decide rewrote a path-only report: %s", d.Rewritten)
 	}
 }
+
+// TestDecideTabCreateForwardsTheCheckedCwd: the filter resolved cwd, compared
+// it and forwarded the spelling it was sent, so a link the sandbox repointed
+// after the check opened the tab at the new target.
+func TestDecideTabCreateForwardsTheCheckedCwd(t *testing.T) {
+	f := newFilterFixture(t)
+	root, err := filepath.EvalSymlinks(f.projectDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nested := filepath.Join(root, "sub")
+	if err := os.MkdirAll(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(root, "link")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+
+	cwdOf := func(t *testing.T, cwd string) (forwarded string, rewritten bool) {
+		t.Helper()
+		line := `{"id":"x","method":"tab.create","params":{"workspace_id":"ws1","cwd":"` + cwd + `","focus":true,"label":"rev"}}`
+		d := f.filter.Decide([]byte(line))
+		if !d.Allow {
+			t.Fatalf("tab.create with cwd %q denied: %s", cwd, d.Reason)
+		}
+		out := []byte(line)
+		if d.Rewritten != nil {
+			out = d.Rewritten
+		}
+		var req struct {
+			ID     string          `json:"id"`
+			Method string          `json:"method"`
+			Params tabCreateParams `json:"params"`
+		}
+		if err := json.Unmarshal(out, &req); err != nil {
+			t.Fatalf("forwarded line: %v", err)
+		}
+		if req.ID != "x" || req.Method != "tab.create" || req.Params.WorkspaceID != "ws1" || !req.Params.Focus || req.Params.Label != "rev" {
+			t.Errorf("a field other than cwd changed: %s", out)
+		}
+		return req.Params.Cwd, d.Rewritten != nil
+	}
+
+	if got, _ := cwdOf(t, link); got != nested {
+		t.Errorf("cwd through a link forwarded as %q, want the resolved %q", got, nested)
+	}
+	if got, _ := cwdOf(t, root+"/sub/../sub/"); got != nested {
+		t.Errorf("unclean cwd forwarded as %q, want %q", got, nested)
+	}
+	if got, rewritten := cwdOf(t, nested); got != nested || rewritten {
+		t.Errorf("a resolved cwd was rewritten (%v) or changed to %q", rewritten, got)
+	}
+}
+
+func TestDecideRefusesControlCharactersOnScreen(t *testing.T) {
+	f := newFilterFixture(t)
+	tests := []struct {
+		name string
+		line string
+	}{
+		{name: "tab label with ESC", line: `{"id":"x","method":"tab.create","params":{"label":"a\u001b[2J"}}`},
+		{name: "tab label with C1 CSI", line: `{"id":"x","method":"tab.create","params":{"label":"a\u009b2J"}}`},
+		{name: "tab label with a bidi override", line: `{"id":"x","method":"tab.create","params":{"label":"a\u202eb"}}`},
+		{name: "notification title with ESC", line: `{"id":"x","method":"notification.show","params":{"title":"a\u001b]0;t\u0007"}}`},
+		{name: "notification title with C1 CSI", line: `{"id":"x","method":"notification.show","params":{"title":"a\u009b2J"}}`},
+		{name: "notification body with ESC", line: `{"id":"x","method":"notification.show","params":{"title":"a","body":"b\u001b[2J"}}`},
+		{name: "notification body with a newline", line: `{"id":"x","method":"notification.show","params":{"title":"a","body":"b\nc"}}`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if d := f.filter.Decide([]byte(tt.line)); d.Allow {
+				t.Errorf("allowed: %s", d.Reason)
+			}
+		})
+	}
+
+	for _, line := range []string{
+		`{"id":"x","method":"tab.create","params":{"label":"review - héllo 日本"}}`,
+		`{"id":"x","method":"notification.show","params":{"title":"Готово","body":"done ✓"}}`,
+	} {
+		if d := f.filter.Decide([]byte(line)); !d.Allow {
+			t.Errorf("printable text denied (%s): %s", d.Reason, line)
+		}
+	}
+}

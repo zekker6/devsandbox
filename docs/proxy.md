@@ -154,7 +154,7 @@ Filter rules still apply to HTTPS with MITM disabled, but only the `host` scope.
 as `CONNECT api.example.com:443` and nothing else: there is no path, no headers and no body to match. Each CONNECT is
 evaluated against the host-scoped rules, refused with `403` when they say block, and written to the request log with
 its decision - so `devsandbox logs proxy` shows which hosts were tunneled, not just that some were. Ask mode works the
-same way, per tunnel rather than per request, and a remembered answer is cached by host as usual.
+same way, per tunnel rather than per request, and a remembered answer is cached by host and port as usual.
 
 A `path`- or `url`-scoped rule cannot be evaluated for an HTTPS connection, so devsandbox refuses to start rather than
 enforce less than the config file states:
@@ -468,6 +468,9 @@ devsandbox logs proxy --stats
 devsandbox logs proxy --no-color
 ```
 
+A control character in a URL or a body is shown as text, for example `\x1b`, so logged data cannot change what
+your terminal shows. `--json` prints the logged values as they are.
+
 ### Example Output
 
 **Table format:**
@@ -757,6 +760,11 @@ Default is `glob`. Patterns containing regex characters (`^$|()[]{}\+`) are auto
 | `exact` | `api.example.com` | Exact string match |
 | `regex` | `^api\.(dev\|prod)\.com$` | Regular expressions |
 
+A `regex` on a host `allow` rule must match the whole host name: `api\.example\.com` allows `api.example.com`
+and not `api.example.com.other.net`. To allow subdomains, put them in the pattern: `(.*\.)?example\.com`.
+A `block` or `ask` rule matches a regex in any part of the host, so `tracker` blocks every host that contains
+that word. A regex with the `path` or `url` scope also matches any part; use `^` and `$` to bound it.
+
 ### Scopes
 
 Default is `host`.
@@ -879,6 +887,9 @@ Decision:
 - `b` - Block this request
 - `s` - Allow and remember for session
 - `n` - Block and remember for session
+
+A remembered answer applies to that host on that port. A request to another port of the same host, or over
+plain HTTP when you answered for HTTPS, opens a new prompt.
 
 **Timeout**: Requests that don't receive a response within 30 seconds are automatically rejected and logged to internal logs as unanswered. The window is measured from when the sandbox asked, not from when the prompt is drawn: a request that waited behind another session's prompt for longer than that is skipped with `expired before it could be shown` rather than drawn with a fresh window, since the sandbox has already blocked it.
 

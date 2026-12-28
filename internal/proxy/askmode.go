@@ -151,6 +151,10 @@ type AskRequest struct {
 	Headers map[string]string `json:"headers,omitempty"`
 	Body    string            `json:"body,omitempty"`
 	Timeout int               `json:"timeout,omitempty"` // Seconds until auto-reject; 0 = 30s default
+
+	// cacheKey is the decisionCacheKey a remembered answer is stored under. It
+	// stays on the proxy side.
+	cacheKey string
 }
 
 // AskResponse is sent from the monitor back to the proxy.
@@ -701,7 +705,7 @@ func (q *AskQueue) RequestApproval(req *AskRequest) (FilterAction, error) {
 
 	// Cache decision if requested
 	if resp.Remember && q.filterEngine != nil {
-		q.filterEngine.CacheDecision(req.Host, resp.Action)
+		q.filterEngine.CacheDecision(req.cacheKey, resp.Action)
 	}
 
 	return resp.Action, nil

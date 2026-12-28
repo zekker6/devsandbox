@@ -116,7 +116,7 @@ func TestDecideRunForwardsListedCommandAndPinsOptions(t *testing.T) {
 	if want := []string{testCommand, "--only", "/p/plan.md", "/t/out"}; !slices.Equal(p.Argv, want) {
 		t.Errorf("argv = %q, want %q", p.Argv, want)
 	}
-	if p.Caller != testTerminal || p.Cwd != f.projectDir || p.Keep || p.NoParent || p.OutliveParent || p.Wait || len(p.Env) != 0 || len(p.Labels) != 0 {
+	if p.Caller != testTerminal || p.Cwd != resolvedPath(t, f.projectDir) || p.Keep || p.NoParent || p.OutliveParent || p.Wait || len(p.Env) != 0 || len(p.Labels) != 0 {
 		t.Errorf("pinned options drifted: %+v", p)
 	}
 }
@@ -175,6 +175,37 @@ func TestDecideRunWithoutCommandsDeniesEverything(t *testing.T) {
 	f.filter.cfg.Commands = nil
 	if d := f.filter.Decide(context.Background(), []byte(f.runLine(t, nil))); d.Allow {
 		t.Fatal("a filter with no listed command allowed a launch")
+	}
+}
+
+func resolvedPath(t *testing.T, path string) string {
+	t.Helper()
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return resolved
+}
+
+// TestDecideRunForwardsTheCheckedCwd: the filter resolved cwd, compared it and
+// forwarded the spelling it was sent, so a link the sandbox repointed after
+// the check started the command at the new target.
+func TestDecideRunForwardsTheCheckedCwd(t *testing.T) {
+	f := newFilterFixture(t)
+	nested := filepath.Join(resolvedPath(t, f.projectDir), "sub")
+	if err := os.Mkdir(nested, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	link := filepath.Join(f.projectDir, "link")
+	if err := os.Symlink(nested, link); err != nil {
+		t.Fatal(err)
+	}
+	d := f.filter.Decide(context.Background(), []byte(f.runLine(t, map[string]any{"cwd": link})))
+	if !d.Allow {
+		t.Fatalf("a cwd that stays in the project through a link was denied: %s", d.Reason)
+	}
+	if p := forwardedParams[runForward](t, d); p.Cwd != nested {
+		t.Errorf("forwarded cwd = %q, want the resolved %q", p.Cwd, nested)
 	}
 }
 

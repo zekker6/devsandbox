@@ -116,3 +116,32 @@ func TestHasControlRune(t *testing.T) {
 		})
 	}
 }
+
+func TestEscapeControls(t *testing.T) {
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{name: "json keeps its quotes and backslashes", in: `{"a":"b\n","c":"d\\e"}`, want: `{"a":"b\n","c":"d\\e"}`},
+		{name: "printable non-ASCII passes", in: "héllo wörld 日本", want: "héllo wörld 日本"},
+		{name: "ESC sequence", in: "a\x1b]0;title\x07b", want: `a\x1b]0;title\ab`},
+		{name: "C1 CSI", in: "a\u009b31mb", want: `a\u009b31mb`},
+		{name: "bidi override", in: "a\u202egnp.exe", want: `a\u202egnp.exe`},
+		{name: "newline and tab", in: "a\n\tb", want: `a\n\tb`},
+		{name: "invalid UTF-8", in: "a\xffb\xc2", want: `a\xffb\xc2`},
+		{name: "the replacement character itself", in: "a\ufffdb", want: "a\ufffdb"},
+		{name: "empty", in: "", want: ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := EscapeControls(tt.in)
+			if got != tt.want {
+				t.Errorf("EscapeControls(%q) = %q, want %q", tt.in, got, tt.want)
+			}
+			if HasControlRune(got) || !utf8.ValidString(got) {
+				t.Errorf("EscapeControls(%q) = %q still holds a character a terminal acts on", tt.in, got)
+			}
+		})
+	}
+}

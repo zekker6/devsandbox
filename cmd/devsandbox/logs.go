@@ -28,6 +28,7 @@ import (
 	"devsandbox/internal/notice"
 	"devsandbox/internal/proxy"
 	"devsandbox/internal/sandbox"
+	"devsandbox/internal/termsafe"
 )
 
 func newLogsCmd() *cobra.Command {
@@ -867,10 +868,7 @@ func printProxyLogsTable(entries []proxy.RequestLog, showBody, noColor bool) err
 			duration = e.Duration.Round(time.Millisecond).String()
 		}
 
-		url := e.URL
-		if len(url) > 60 {
-			url = url[:57] + "..."
-		}
+		url := termsafe.Truncate(termsafe.EscapeControls(e.URL), 60)
 
 		if showBody {
 			reqBody := truncateLogBody(e.RequestBody, 80)
@@ -931,7 +929,7 @@ func printProxyLogCompactLine(e *proxy.RequestLog, noColor bool) {
 		e.Method,
 		status,
 		duration,
-		e.URL,
+		termsafe.EscapeControls(e.URL),
 	)
 }
 
@@ -955,7 +953,7 @@ func printProxyLogLine(e *proxy.RequestLog, showBody, noColor bool) {
 		e.Method,
 		status,
 		duration,
-		e.URL,
+		termsafe.EscapeControls(e.URL),
 	)
 
 	if showBody {
@@ -1065,10 +1063,10 @@ func truncateLogBody(body []byte, maxLen int) string {
 	s = strings.ReplaceAll(s, "\n", "\\n")
 	s = strings.ReplaceAll(s, "\r", "")
 	s = strings.ReplaceAll(s, "\t", " ")
-	if len(s) > maxLen {
-		return s[:maxLen] + "..."
-	}
-	return s
+	// The URL and both bodies are whatever the sandbox and the remote server
+	// sent. The proxy refuses an ASCII control character in a request target,
+	// but not a C1 control in the query, and a body can hold any byte.
+	return termsafe.Truncate(termsafe.EscapeControls(s), maxLen)
 }
 
 func newLogsInternalCmd() *cobra.Command {

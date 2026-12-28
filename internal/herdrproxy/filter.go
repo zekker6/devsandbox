@@ -115,7 +115,7 @@ func (f *Filter) Decide(raw []byte) Decision {
 		d.Reason = "ping (liveness only)"
 		return d
 	case methodTabCreate:
-		return f.decideTabCreate(d, req)
+		return f.decideTabCreate(d, req, raw)
 	case methodPaneSendInput:
 		return f.decidePaneSendInput(d, req, raw)
 	case methodTabClose:
@@ -145,7 +145,7 @@ type tabCreateParams struct {
 	Label       string `json:"label,omitempty"`
 }
 
-func (f *Filter) decideTabCreate(d Decision, req request) Decision {
+func (f *Filter) decideTabCreate(d Decision, req request, raw []byte) Decision {
 	var p tabCreateParams
 	if err := strictUnmarshal(req.Params, &p); err != nil {
 		d.Reason = "tab.create: " + err.Error()
@@ -156,19 +156,26 @@ func (f *Filter) decideTabCreate(d Decision, req request) Decision {
 		d.Reason = "tab.create: label exceeds the length limit"
 		return d
 	}
+	if termsafe.HasControlRune(p.Label) {
+		d.Reason = "tab.create: label contains a control character"
+		return d
+	}
 
 	// A new tab must open inside the project. Resolve symlinks first: the
 	// project directory is sandbox-writable, so a plain prefix check could be
 	// satisfied by a link pointing anywhere on the host.
+	cwd := p.Cwd
 	if p.Cwd != "" {
 		if f.cfg.ProjectDir == "" {
 			d.Reason = "tab.create: no project directory configured to bound cwd"
 			return d
 		}
-		if !PathWithin(p.Cwd, f.cfg.ProjectDir) {
+		resolved, ok := ResolveWithin(p.Cwd, f.cfg.ProjectDir)
+		if !ok {
 			d.Reason = fmt.Sprintf("tab.create: cwd %q is outside the project directory", p.Cwd)
 			return d
 		}
+		cwd = resolved
 	}
 
 	// Pin the tab to the caller's own workspace so the sandbox cannot open
@@ -176,6 +183,18 @@ func (f *Filter) decideTabCreate(d Decision, req request) Decision {
 	if f.cfg.WorkspaceID != "" && p.WorkspaceID != "" && p.WorkspaceID != f.cfg.WorkspaceID {
 		d.Reason = fmt.Sprintf("tab.create: workspace_id %q is not the sandbox's workspace", p.WorkspaceID)
 		return d
+	}
+
+	// herdr gets the path that was checked. The sandbox can repoint a link once
+	// the check has passed, and the spelling it sent would then open the tab
+	// at the new target.
+	if cwd != p.Cwd {
+		rewritten, err := rewriteParam(raw, "cwd", cwd)
+		if err != nil {
+			d.Reason = "tab.create: " + err.Error()
+			return d
+		}
+		d.Rewritten = rewritten
 	}
 
 	d.Allow = true
@@ -218,7 +237,7 @@ func (f *Filter) decidePaneSendInput(d Decision, req request, raw []byte) Decisi
 	}
 
 	if text != p.Text {
-		rewritten, err := rewriteSendInputText(raw, text)
+		rewritten, err := rewriteParam(raw, "text", text)
 		if err != nil {
 			d.Reason = "pane.send_input: " + err.Error()
 			return d
@@ -260,9 +279,9 @@ func (f *Filter) validateLaunchText(text string) (string, error) {
 	return "", fmt.Errorf("command does not match any declared launch pattern")
 }
 
-// rewriteSendInputText replaces params.text in a request line, preserving every
-// other field exactly as the client sent it.
-func rewriteSendInputText(raw []byte, text string) ([]byte, error) {
+// rewriteParam replaces the string params.<name> in a request line, preserving
+// every other field exactly as the client sent it.
+func rewriteParam(raw []byte, name, value string) ([]byte, error) {
 	var envelope map[string]json.RawMessage
 	if err := json.Unmarshal(raw, &envelope); err != nil {
 		return nil, fmt.Errorf("rewrite: %w", err)
@@ -271,11 +290,11 @@ func rewriteSendInputText(raw []byte, text string) ([]byte, error) {
 	if err := json.Unmarshal(envelope["params"], &params); err != nil {
 		return nil, fmt.Errorf("rewrite params: %w", err)
 	}
-	encoded, err := json.Marshal(text)
+	encoded, err := json.Marshal(value)
 	if err != nil {
-		return nil, fmt.Errorf("rewrite text: %w", err)
+		return nil, fmt.Errorf("rewrite %s: %w", name, err)
 	}
-	params["text"] = encoded
+	params[name] = encoded
 
 	encodedParams, err := json.Marshal(params)
 	if err != nil {
@@ -331,6 +350,10 @@ func (f *Filter) decideNotificationShow(d Decision, req request) Decision {
 	}
 	if len(p.Title) > maxLabelBytes || len(p.Body) > maxLabelBytes {
 		d.Reason = "notification.show: title or body exceeds the length limit"
+		return d
+	}
+	if termsafe.HasControlRune(p.Title) || termsafe.HasControlRune(p.Body) {
+		d.Reason = "notification.show: title or body contains a control character"
 		return d
 	}
 	d.Allow = true
@@ -676,24 +699,28 @@ func strictUnmarshal(raw json.RawMessage, dst any) error {
 	return nil
 }
 
-// PathWithin reports whether path resolves to base or somewhere beneath it.
+// ResolveWithin returns path with its symlinks resolved, when that is base or
+// somewhere beneath it.
 //
 // Both sides are symlink-resolved before comparison. The sandbox can create
 // symlinks inside the project directory, so comparing the literal strings
-// would let `<project>/link -> /` pass a prefix test.
-func PathWithin(path, base string) bool {
+// would let `<project>/link -> /` pass a prefix test. A caller hands the host
+// the returned path and not the one it was given: the sandbox can repoint a
+// link once the check has passed. A directory it replaces with a link after
+// that is still followed, because the host takes a path and not a handle.
+func ResolveWithin(path, base string) (string, bool) {
 	realPath, err := resolveExisting(path)
 	if err != nil {
-		return false
+		return "", false
 	}
 	realBase, err := resolveExisting(base)
 	if err != nil {
-		return false
+		return "", false
 	}
-	if realPath == realBase {
-		return true
+	if realPath == realBase || strings.HasPrefix(realPath, realBase+string(filepath.Separator)) {
+		return realPath, true
 	}
-	return strings.HasPrefix(realPath, realBase+string(filepath.Separator))
+	return "", false
 }
 
 // resolveExisting canonicalizes p, walking up to the nearest existing ancestor

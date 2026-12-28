@@ -879,11 +879,13 @@ func TestAskQueue_RequestApproval_RememberOnlyForValidAction(t *testing.T) {
 				Method: "GET",
 				URL:    "https://example.com",
 				Host:   "example.com",
+
+				cacheKey: decisionCacheKey("https", "example.com"),
 			}); err != nil {
 				t.Fatalf("RequestApproval failed: %v", err)
 			}
 
-			if got := engine.getCachedDecision("example.com"); got != tc.wantCached {
+			if got := engine.getCachedDecision(decisionCacheKey("https", "example.com")); got != tc.wantCached {
 				t.Errorf("cached decision after %q: got %q, want %q", tc.action, got, tc.wantCached)
 			}
 		})

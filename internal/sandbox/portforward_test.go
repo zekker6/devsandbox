@@ -22,14 +22,14 @@ func TestBuildPastaPortArgs(t *testing.T) {
 			rules: []config.PortForwardingRule{
 				{Direction: "inbound", Protocol: "tcp", HostPort: 3000, SandboxPort: 8080},
 			},
-			expected: []string{"--tcp-ports", "3000:8080"},
+			expected: []string{"--tcp-ports", "127.0.0.1/3000:8080"},
 		},
 		{
 			name: "inbound_udp",
 			rules: []config.PortForwardingRule{
 				{Direction: "inbound", Protocol: "udp", HostPort: 5000, SandboxPort: 5000},
 			},
-			expected: []string{"--udp-ports", "5000:5000"},
+			expected: []string{"--udp-ports", "127.0.0.1/5000:5000"},
 		},
 		{
 			name: "outbound_tcp",
@@ -53,8 +53,8 @@ func TestBuildPastaPortArgs(t *testing.T) {
 				{Direction: "outbound", Protocol: "tcp", HostPort: 5432, SandboxPort: 5432},
 			},
 			expected: []string{
-				"--tcp-ports", "3000:3000",
-				"--tcp-ports", "8080:8080",
+				"--tcp-ports", "127.0.0.1/3000:3000",
+				"--tcp-ports", "127.0.0.1/8080:8080",
 				"-T", "5432",
 			},
 		},

@@ -199,10 +199,16 @@ func (f *Filter) decideRun(raw json.RawMessage) (any, string) {
 		return nil, "terminal.run: timeout is out of range"
 	}
 
-	// A new terminal must start inside the project. PathWithin resolves
+	// A new terminal must start inside the project. ResolveWithin resolves
 	// symlinks first: the project directory is sandbox-writable, so a plain
 	// prefix check could be satisfied by a link pointing anywhere on the host.
-	if p.Cwd == nil || f.cfg.ProjectDir == "" || !herdrproxy.PathWithin(*p.Cwd, f.cfg.ProjectDir) {
+	// The resolved path is the one forwarded, so a link the sandbox repoints
+	// after this check changes nothing.
+	cwd, ok := "", false
+	if p.Cwd != nil && f.cfg.ProjectDir != "" {
+		cwd, ok = herdrproxy.ResolveWithin(*p.Cwd, f.cfg.ProjectDir)
+	}
+	if !ok {
 		return nil, "terminal.run: cwd is not inside the project directory"
 	}
 
@@ -217,7 +223,7 @@ func (f *Filter) decideRun(raw json.RawMessage) (any, string) {
 	return runForward{
 		Argv:          p.Argv,
 		Caller:        f.cfg.TerminalID,
-		Cwd:           *p.Cwd,
+		Cwd:           cwd,
 		DieWithParent: p.DieWithParent,
 		Env:           map[string]string{},
 		Labels:        map[string]string{},

@@ -870,8 +870,9 @@ func (s *Server) handleAskMode(req *http.Request, entry *RequestLog, reqBody []b
 		// The authority the request is actually sent to, not the Host header
 		// the sandbox wrote: the prompt must name the destination the user is
 		// being asked to approve. See RequestHost.
-		Host: RequestHost(req),
-		Path: req.URL.Path,
+		Host:     RequestHost(req),
+		Path:     req.URL.Path,
+		cacheKey: requestCacheKey(req),
 	}
 
 	// Add selected headers

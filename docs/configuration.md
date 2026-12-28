@@ -790,6 +790,9 @@ sandbox_port = 5432
 | `inbound`  | Host connects to sandbox (host:port → sandbox:port)   | Access dev server from browser      |
 | `outbound` | Sandbox connects to host (via gateway IP 10.0.2.2)    | Connect to database in Docker       |
 
+An inbound rule listens on `127.0.0.1` only, so other machines on your network cannot reach the sandbox port. To
+reach it from another machine, forward the port on your host, for example with `ssh -L`.
+
 #### Fields
 
 | Field         | Required | Default | Description                              |
@@ -968,6 +971,19 @@ The configuration is read fresh on every launch, so editing an included file tak
 one. Both `~/.gitconfig` and `~/.config/git/config` are honored - the latter spelled
 `$XDG_CONFIG_HOME/git/config` when that variable is set on your host, which is the only one git reads in
 that case; a host that keeps its identity solely in the XDG location is carried in too.
+
+##### Credentials in the project config
+
+In `readonly` mode the sandbox sees a copy of the project's `.git/config` with these credentials removed:
+
+- `[credential]` sections
+- the user name and password in HTTP, HTTPS and FTP URLs: the `url` and `pushurl` of a remote or a submodule,
+  `http.proxy`, and both sides of a `url.<base>.insteadOf` or `pushInsteadOf` rewrite
+- `http.extraHeader`, where CI checkouts keep an `Authorization` header
+- `sendemail.smtpPass` and `imap.pass`
+
+The rest of the file stays as it is. devsandbox knows only the keys that git defines. A token that another tool
+stores in `.git/config` under its own key stays readable in the sandbox, so keep such a token out of that file.
 
 ##### What readwrite carries
 

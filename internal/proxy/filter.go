@@ -64,8 +64,20 @@ func NewFilterEngine(cfg *FilterConfig) (*FilterEngine, error) {
 }
 
 // compileRule creates a compiled rule with a pre-built matcher function.
+//
+// A host-scoped regex on an allow rule must match the whole host. Go matches a
+// regex anywhere in the string, so `api\.example\.com` also allowed
+// `api.example.com.attacker.net`. Block and ask rules keep matching anywhere:
+// anchoring those would make an existing rule stop or prompt for less than it
+// does today, with no error.
 func compileRule(rule FilterRule) (compiledRule, error) {
-	matcher, err := compileScopedPattern(rule.Pattern, rule.DetectPatternType(), rule.GetScope())
+	pattern, t, scope := rule.Pattern, rule.DetectPatternType(), rule.GetScope()
+	if t == PatternTypeRegex && scope == FilterScopeHost && rule.Action == FilterActionAllow {
+		// FilterRule.Validate has compiled the pattern alone. That matters:
+		// `a)|(b` is valid only once wrapped, and is then unanchored.
+		pattern = "^(?:" + pattern + ")$"
+	}
+	matcher, err := compileScopedPattern(pattern, t, scope)
 	if err != nil {
 		return compiledRule{}, err
 	}
@@ -154,11 +166,11 @@ func (e *FilterEngine) Match(req *http.Request) FilterDecision {
 	for _, compiled := range e.compiledRules {
 		target := e.getMatchTarget(req, compiled.rule.GetScope())
 		if compiled.matcher(target) {
-			return e.decisionFor(&compiled.rule, RequestHost(req))
+			return e.decisionFor(&compiled.rule, requestCacheKey(req))
 		}
 	}
 
-	return e.decisionFor(nil, RequestHost(req))
+	return e.decisionFor(nil, requestCacheKey(req))
 }
 
 // MatchHost evaluates a CONNECT target ("example.com:443") against the
@@ -180,17 +192,18 @@ func (e *FilterEngine) MatchHost(hostport string) FilterDecision {
 	}
 
 	host := NormalizeHost(hostport)
+	key := decisionCacheKey("", hostport)
 
 	for _, compiled := range e.compiledRules {
 		if compiled.rule.GetScope() != FilterScopeHost {
 			continue
 		}
 		if compiled.matcher(host) {
-			return e.decisionFor(&compiled.rule, host)
+			return e.decisionFor(&compiled.rule, key)
 		}
 	}
 
-	return e.decisionFor(nil, host)
+	return e.decisionFor(nil, key)
 }
 
 // decisionFor turns the matched rule - or its absence - into a decision,
@@ -208,13 +221,14 @@ func (e *FilterEngine) MatchHost(hostport string) FilterDecision {
 // front of every other rule.
 //
 // An explicit allow or block therefore wins outright, and "remember" keeps
-// meaning what the prompt offered: do not ask me again about this host.
-func (e *FilterEngine) decisionFor(rule *FilterRule, host string) FilterDecision {
+// meaning what the prompt offered: do not ask me again about this host, on the
+// port the prompt showed. key is a decisionCacheKey.
+func (e *FilterEngine) decisionFor(rule *FilterRule, key string) FilterDecision {
 	if rule != nil && rule.Action != FilterActionAsk {
 		return matchedDecision(*rule)
 	}
 	if e.config.IsCacheEnabled() {
-		if decision := e.getCachedDecision(host); decision != "" {
+		if decision := e.getCachedDecision(key); decision != "" {
 			return FilterDecision{
 				Action:    decision,
 				IsDefault: false,
@@ -395,24 +409,45 @@ func canonicalizeHost(host string) string {
 	return host
 }
 
-// CacheDecision stores a decision for future requests to the same host.
-// The host is normalized (port removed) to ensure consistent cache keys.
-func (e *FilterEngine) CacheDecision(host string, action FilterAction) {
+// decisionCacheKey names what a remembered ask-mode answer covers: one host on
+// one port. The key was the host alone, so an approval of https://example.com
+// also let http://example.com and example.com:8080 through without a prompt. A
+// port the authority leaves out is the scheme's; a CONNECT target has no scheme
+// and always names its port.
+func decisionCacheKey(scheme, hostport string) string {
+	_, port, err := net.SplitHostPort(hostport)
+	if err != nil || port == "" {
+		port = defaultSchemePorts[strings.ToLower(scheme)]
+	}
+	return net.JoinHostPort(NormalizeHost(hostport), port)
+}
+
+// requestCacheKey is the decisionCacheKey of the destination req is sent to.
+func requestCacheKey(req *http.Request) string {
+	scheme := ""
+	if req != nil && req.URL != nil {
+		scheme = req.URL.Scheme
+	}
+	return decisionCacheKey(scheme, RequestHost(req))
+}
+
+// CacheDecision stores a decision for future requests to the same host and
+// port. key is a decisionCacheKey.
+func (e *FilterEngine) CacheDecision(key string, action FilterAction) {
 	if !e.config.IsCacheEnabled() {
 		return
 	}
 
 	e.cacheMu.Lock()
 	defer e.cacheMu.Unlock()
-	e.decisionCache[NormalizeHost(host)] = action
+	e.decisionCache[key] = action
 }
 
-// getCachedDecision retrieves a cached decision for a host.
-// The host is normalized (port removed) to ensure consistent cache keys.
-func (e *FilterEngine) getCachedDecision(host string) FilterAction {
+// getCachedDecision retrieves the cached decision for a decisionCacheKey.
+func (e *FilterEngine) getCachedDecision(key string) FilterAction {
 	e.cacheMu.RLock()
 	defer e.cacheMu.RUnlock()
-	return e.decisionCache[NormalizeHost(host)]
+	return e.decisionCache[key]
 }
 
 // ClearCache clears all cached decisions.

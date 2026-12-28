@@ -620,6 +620,8 @@ Maximum isolation - `.git` directory is mounted read-only:
 - Branch operations (local only)
 - Sanitized `~/.gitconfig`: your resolved identity and global ignore/attributes rules
   ([what the safe copy carries](configuration.md#what-the-safe-copy-carries))
+- The project's `.git/config` without its credentials
+  ([what is removed](configuration.md#credentials-in-the-project-config))
 - **No commits** (`.git` is read-only)
 - **No SSH access**
 - **No GPG signing**
@@ -1128,6 +1130,8 @@ There is deliberately no `extra_capabilities` setting as kitty has: with this fe
 
 Ownership is taken from the server's `tab.create` response, never from anything the client claims. `pane.send_input` is generic keystroke injection, so it is additionally restricted to exactly one command plus `Enter`, and the command must match the requesting tool's declared pattern.
 
+A new tab must start inside the project directory. devsandbox resolves symlinks in the requested directory and gives herdr the resolved path. A tab label and a notification title or body with a control character are refused. A newline is a control character.
+
 ### Launch scripts are validated and relocated
 
 Unlike kitty, where the launcher passes an inline command, herdr's `pane run` is invoked as `sh <path>` - the payload is a *file*. That file lives in a directory the sandbox can write, yet it executes on the host, outside the sandbox.
@@ -1290,7 +1294,7 @@ Every method not listed here is denied.
 
 **The caller is pinned.** Every request must name the host's `HC_TERMINAL_ID` as its caller. A new terminal is always a child of that terminal and ends with it: `no_parent`, `outlive_parent`, `keep` and a different `parent` are denied.
 
-**Everything else about the launch is fixed.** A shell line (`hc run "a && b"`), an environment override, another machine (`--on`), `wait`, `display`, `size` and labels are denied. The working directory must be inside the project directory. Because the hc CLI sends its whole option set on every call, an option added by a newer herdr-core is denied, naming itself, until devsandbox knows it; the list is pinned to herdr-core 0.1.23.
+**Everything else about the launch is fixed.** A shell line (`hc run "a && b"`), an environment override, another machine (`--on`), `wait`, `display`, `size` and labels are denied. The working directory must be inside the project directory; devsandbox resolves symlinks in it and gives herdr-core the resolved path. Because the hc CLI sends its whole option set on every call, an option added by a newer herdr-core is denied, naming itself, until devsandbox knows it; the list is pinned to herdr-core 0.1.23.
 
 **"Launched by this session" is decided by herdr-core's own record**, read each time a request names a terminal: the terminal must be a child of the sandbox's terminal and must be running a command that matches a `commands` entry. A terminal name or an address taken from the request proves nothing on its own, and the request is forwarded with the address herdr-core reported.
 

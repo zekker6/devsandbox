@@ -9,7 +9,9 @@ After completing the task always run:
 
 Always prefer reasonable defaults if that it possible. Reduce amount of work for the user to do when this is possible.
 All defaults must be secure by default, and not cause any security issues if used without modification.
-Never bind to all interfaces by default, and do not expose any ports by default.
+Never bind to all interfaces by default, and do not expose any ports by default. A tool's own default counts: pasta
+binds an inbound `-t`/`-u` spec without an address on every host interface, so `sandbox.BuildPastaPortArgs` spells
+`127.0.0.1/`.
 
 Errors must always be handled and reported when present. Silent failures are not acceptable.
 
@@ -60,7 +62,11 @@ Scope mutations to resources the sandbox created, taking their ids from the serv
 Two more invariants come from the herdr agent-reporting work:
 
 - **Anchor every validator to something derived on the host.** A request is checked against what devsandbox already knows - the pane id herdr gave this process, the agent devsandbox was asked to launch, the session directory that tool's own bindings produce - never against a value the request supplies. Where a bound is a filesystem path, take it from the same function that produces the bind mount so the two cannot drift apart.
-- **Charset-restrict any sandbox-supplied string the host will hand to a shell.** herdr shell-quotes a reported session id and types it into a host pane shell, so the filter caps it at 128 bytes of `[A-Za-z0-9._-]` rather than trusting an unversioned third-party quoter. Length checks are not enough. Confinement of a path that names a location *inside* the sandbox overlay must be lexical - `pathWithin` resolves symlinks against the host filesystem, which proves nothing about a path the host cannot see.
+- **Forward the path that was checked, not the one the request spelled.** `tab.create` and `terminal.run` resolved
+  `cwd`, compared it and forwarded the raw value, so a link repointed after the check started a host tab outside the
+  project. `herdrproxy.ResolveWithin` returns the resolved path and both callers send that. A directory the sandbox
+  swaps for a link after the check is still followed: neither upstream takes a directory handle.
+- **Charset-restrict any sandbox-supplied string the host will hand to a shell.** herdr shell-quotes a reported session id and types it into a host pane shell, so the filter caps it at 128 bytes of `[A-Za-z0-9._-]` rather than trusting an unversioned third-party quoter. Length checks are not enough. Confinement of a path that names a location *inside* the sandbox overlay must be lexical - `ResolveWithin` resolves symlinks against the host filesystem, which proves nothing about a path the host cannot see.
 - **Scan runes, not bytes, when rejecting what a terminal will act on.** A byte-wise `< 0x20` test sees only C0. The C1 controls (U+0080-U+009F, U+009B being CSI) arrive UTF-8-encoded as bytes ≥ 0xC2 and sail straight through it, which defeats the check in the case it exists for. `termsafe.HasControlRune` (which `internal/herdrproxy/filter.go` calls) refuses Cc and Cf; ordinary non-ASCII text stays allowed, because the check bounds behavior, not charset.
 
 **A wrapper-only agent needs just the `agentid` entry; herdr session capture is what adds the other three.** The `agents` table drives two things on its own: the shell wrappers (`agentid.KnownAgents`) and the run-agent worktree guard (`IsResumeInvocation`). An agent herdr cannot restore - herdr v0.7.4 compiles resume plans for `claude`/`pi`/`codex` only - belongs in the table with an empty `resumeFlag` and its own resume verbs in `resumeAliases` (`opencode`, `copilot` are the worked examples), and it deliberately gets no `ToolWithAgentSessionDir`: wiring capture for a launch herdr will never replay is dead code that also flips such a launch onto the filtered proxy for no benefit. A new row also reserves its name, case-insensitively, in `shell_wrappers.commands` (`shellwrap.ValidateCommandName`), so a config that already lists it fails validation after the upgrade - record the addition under Breaking Changes.
@@ -221,6 +227,16 @@ falls through to host. Three things are load-bearing:
   request arrives spelled `https://host:443/...`. Anything else that compares or map-keys a host - `log_skip` rules, the
   credential injector's `host` matcher, the ask-mode decision cache, `Server.bypassedHosts` - goes through the same
   helper or drifts from it.
+- **A host regex on an `allow` rule is a full match; on `block` and `ask` it matches anywhere.** Go finds a regex
+  anywhere in the string, so an allow for `api\.example\.com` also allowed `api.example.com.attacker.net`.
+  `compileRule` wraps that one case as `^(?:...)$`. `FilterRule.Validate` has compiled the pattern alone by then,
+  which matters: `a)|(b` is valid only once wrapped, and is then unanchored. Anchoring a block or ask rule would make it stop or prompt for less than it
+  does today, with no error, so those keep the substring match. Path and url regexes are not wrapped.
+- **A remembered ask-mode answer is keyed on host and port (`decisionCacheKey`), while rule matching ignores the
+  port.** Keyed on the host alone, one approval of `https://example.com` also covered `http://example.com` and every
+  other port. A port the authority leaves out comes from the scheme; a CONNECT target always names its port. The
+  proxy stores the key on the `AskRequest` it built (`cacheKey`, unexported so that it never crosses the socket),
+  not on anything the monitor sends back.
 - **The host a request goes to is `req.URL.Host`, never `req.Host`.** goproxy rebuilds `req.URL` from the CONNECT target
   and leaves `req.Host` as the tunneled request spelled it, while the transport dials `req.URL.Host`. Matching the
   header meant `CONNECT evil:443` carrying `Host: allowed` was checked against a name it was not contacting, and the
@@ -257,7 +273,10 @@ monitor`; `cmd/devsandbox/proxy.go` is the monitor. Three invariants, each becau
   offending bytes, into the same terminal. `termsafe.Escape` (Cc and Cf become visible escapes, printable non-ASCII
   passes) and `termsafe.Truncate` (by rune, never mid-character) wrap every field, the decision echo and both error
   paths in `cmd/devsandbox/proxy.go`. The rule is general: a byte that originated inside the sandbox reaches a host
-  terminal only through `termsafe`, and that includes an error string that wraps sandbox input.
+  terminal only through `termsafe`, and that includes an error string that wraps sandbox input. `devsandbox logs
+  proxy` is the same case for a logged URL and both bodies: Go's HTTP server refuses a C0 control in a request target
+  and passes a UTF-8 C1 in the query, and a body holds any byte. It uses `termsafe.EscapeControls`, which leaves
+  `"` and `\` alone so that a JSON body stays readable.
 
 ## Session designation
 

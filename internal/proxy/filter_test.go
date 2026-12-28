@@ -287,7 +287,7 @@ func TestFilterEngine_DecisionCache(t *testing.T) {
 	}
 
 	// Cache a decision
-	engine.CacheDecision("cached.example.com", FilterActionAllow)
+	engine.CacheDecision(decisionCacheKey("", "cached.example.com"), FilterActionAllow)
 
 	req := &http.Request{
 		Host: "cached.example.com",
@@ -613,10 +613,10 @@ func TestFilterEngine_CacheHostAliasing(t *testing.T) {
 		t.Fatalf("failed to create filter engine: %v", err)
 	}
 
-	engine.CacheDecision("EXAMPLE.com", FilterActionAllow)
+	engine.CacheDecision(decisionCacheKey("https", "EXAMPLE.com"), FilterActionAllow)
 
 	for _, host := range []string{"example.com", "example.com.", "EXAMPLE.COM:443", "Example.Com."} {
-		if cached := engine.getCachedDecision(host); cached != FilterActionAllow {
+		if cached := engine.getCachedDecision(decisionCacheKey("https", host)); cached != FilterActionAllow {
 			t.Errorf("getCachedDecision(%q) = %q, want %q", host, cached, FilterActionAllow)
 		}
 	}
@@ -654,8 +654,8 @@ func TestFilterEngine_CacheDoesNotOverrideExplicitRules(t *testing.T) {
 	}
 
 	// The answer the user gave to the path-scoped prompt, remembered.
-	engine.CacheDecision("blocked.example.com", FilterActionAllow)
-	engine.CacheDecision("allowed.example.com", FilterActionBlock)
+	engine.CacheDecision(decisionCacheKey("", "blocked.example.com"), FilterActionAllow)
+	engine.CacheDecision(decisionCacheKey("", "allowed.example.com"), FilterActionBlock)
 
 	req := func(host, path string) *http.Request {
 		return &http.Request{Host: host, URL: &url.URL{Host: host, Path: path}}
@@ -678,31 +678,105 @@ func TestFilterEngine_CacheDoesNotOverrideExplicitRules(t *testing.T) {
 	}
 }
 
-func TestFilterEngine_CacheNormalization(t *testing.T) {
-	cfg := &FilterConfig{
-		DefaultAction:  FilterActionAsk,
-		CacheDecisions: new(true),
+// TestFilterEngine_CacheKeyIsHostAndPort: a remembered answer covers the host
+// on the port the prompt showed. Keyed on the host alone, an approval of
+// https://example.com also let http://example.com and example.com:8080 through.
+func TestFilterEngine_CacheKeyIsHostAndPort(t *testing.T) {
+	engine, err := NewFilterEngine(&FilterConfig{DefaultAction: FilterActionAsk, CacheDecisions: new(true)})
+	if err != nil {
+		t.Fatalf("failed to create filter engine: %v", err)
+	}
+	request := func(scheme, host string) *http.Request {
+		return &http.Request{Host: host, URL: &url.URL{Scheme: scheme, Host: host, Path: "/"}}
 	}
 
-	engine, err := NewFilterEngine(cfg)
+	// What the proxy stores for an approved https://example.com request.
+	engine.CacheDecision(requestCacheKey(request("https", "example.com:443")), FilterActionAllow)
+
+	same := []*http.Request{request("https", "example.com:443"), request("https", "example.com"), request("https", "EXAMPLE.com.:443")}
+	for _, req := range same {
+		if d := engine.Match(req); d.Action != FilterActionAllow {
+			t.Errorf("Match(%s) = %s, want the remembered allow", req.URL, d.Action)
+		}
+	}
+	if d := engine.MatchHost("example.com:443"); d.Action != FilterActionAllow {
+		t.Errorf("MatchHost(example.com:443) = %s, want the remembered allow", d.Action)
+	}
+
+	other := []*http.Request{request("http", "example.com"), request("http", "example.com:80"), request("https", "example.com:8443"), request("http", "example.com:8080")}
+	for _, req := range other {
+		if d := engine.Match(req); d.Action != FilterActionAsk {
+			t.Errorf("Match(%s) = %s, want ask: the answer was for port 443", req.URL, d.Action)
+		}
+	}
+	if d := engine.MatchHost("example.com:8443"); d.Action != FilterActionAsk {
+		t.Errorf("MatchHost(example.com:8443) = %s, want ask", d.Action)
+	}
+
+	engine.CacheDecision(decisionCacheKey("", "[::1]:8080"), FilterActionBlock)
+	if d := engine.MatchHost("[::1]:8080"); d.Action != FilterActionBlock {
+		t.Errorf("MatchHost([::1]:8080) = %s, want the remembered block", d.Action)
+	}
+	if d := engine.MatchHost("[::1]:9090"); d.Action != FilterActionAsk {
+		t.Errorf("MatchHost([::1]:9090) = %s, want ask", d.Action)
+	}
+}
+
+// TestFilterEngine_AllowRegexMatchesWholeHost: Go matches a regex anywhere in
+// the string, so an allow rule for one host also allowed every host that
+// contains its name. Block and ask rules keep that reach on purpose.
+func TestFilterEngine_AllowRegexMatchesWholeHost(t *testing.T) {
+	engine, err := NewFilterEngine(&FilterConfig{
+		DefaultAction: FilterActionBlock,
+		Rules: []FilterRule{
+			{Pattern: `track`, Type: PatternTypeRegex, Action: FilterActionBlock},
+			{Pattern: `api\.example\.com`, Type: PatternTypeRegex, Action: FilterActionAllow},
+			{Pattern: `(www|docs)\.example\.org`, Action: FilterActionAllow},
+			{Pattern: `^cdn\.example\.net$`, Type: PatternTypeRegex, Action: FilterActionAllow},
+			{Pattern: `.*\.internal`, Type: PatternTypeRegex, Action: FilterActionAllow},
+		},
+	})
 	if err != nil {
 		t.Fatalf("failed to create filter engine: %v", err)
 	}
 
-	// Cache a decision for host without port
-	engine.CacheDecision("example.com", FilterActionAllow)
-
-	// Retrieve using host with port - should find the cached decision
-	cached := engine.getCachedDecision("example.com:8080")
-	if cached != FilterActionAllow {
-		t.Errorf("expected cached decision for host:port, got %s", cached)
+	tests := []struct {
+		host string
+		want FilterAction
+	}{
+		{"api.example.com", FilterActionAllow},
+		{"API.Example.com", FilterActionAllow},
+		{"api.example.com.attacker.net", FilterActionBlock},
+		{"evil-api.example.com", FilterActionBlock},
+		{"apiXexampleYcom.attacker.net", FilterActionBlock},
+		{"docs.example.org", FilterActionAllow},
+		{"docs.example.org.attacker.net", FilterActionBlock},
+		{"www.example.org", FilterActionAllow},
+		{"notwww.example.org", FilterActionBlock},
+		{"cdn.example.net", FilterActionAllow},
+		{"a.b.internal", FilterActionAllow},
+		{"a.internal.attacker.net", FilterActionBlock},
+	}
+	for _, tt := range tests {
+		if d := engine.MatchHost(tt.host + ":443"); d.Action != tt.want {
+			t.Errorf("MatchHost(%s) = %s, want %s", tt.host, d.Action, tt.want)
+		}
+		req := &http.Request{Host: tt.host, URL: &url.URL{Scheme: "https", Host: tt.host, Path: "/"}}
+		if d := engine.Match(req); d.Action != tt.want {
+			t.Errorf("Match(%s) = %s, want %s", tt.host, d.Action, tt.want)
+		}
 	}
 
-	// Also verify IPv6 normalization
-	engine.CacheDecision("[::1]:8080", FilterActionBlock)
-	cached = engine.getCachedDecision("::1")
-	if cached != FilterActionBlock {
-		t.Errorf("expected cached decision for IPv6, got %s", cached)
+	// A block rule still matches any part of the host.
+	if d := engine.MatchHost("metrics.tracker.example.com:443"); d.Action != FilterActionBlock || d.IsDefault {
+		t.Errorf("block regex on a part of the host: %+v, want the rule's block", d)
+	}
+
+	// A pattern that is only valid once wrapped must not compile.
+	if _, err := NewFilterEngine(&FilterConfig{Rules: []FilterRule{
+		{Pattern: `a)|(b`, Type: PatternTypeRegex, Action: FilterActionAllow},
+	}}); err == nil {
+		t.Error("an unbalanced allow regex compiled")
 	}
 }
 
@@ -766,8 +840,8 @@ func TestFilterEngine_ConcurrentReaders(t *testing.T) {
 						return
 					}
 				case 3:
-					engine.CacheDecision("cached.example.com", FilterActionAllow)
-					engine.getCachedDecision("cached.example.com")
+					engine.CacheDecision(decisionCacheKey("", "cached.example.com"), FilterActionAllow)
+					engine.getCachedDecision(decisionCacheKey("", "cached.example.com"))
 					if n%50 == 0 {
 						engine.ClearCache()
 					}

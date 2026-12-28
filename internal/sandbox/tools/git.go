@@ -877,11 +877,16 @@ func (g *Git) setupRepoGitconfig(sandboxHome string) error {
 
 // generateSafeRepoConfig writes a sanitized copy of a repo's .git/config to dst.
 //
-// It strips embedded credentials from remote URLs and drops any [credential]
-// sections, but otherwise preserves the file verbatim — including [core],
-// [branch], [remote] (minus credentials), and any custom sections — so that
-// git operations like `git log`, `git status`, and pre-commit hooks continue
-// to function inside the sandbox.
+// It removes what the file can hold of the host user's credentials and keeps
+// the rest verbatim, so that `git log`, `git status` and pre-commit hooks
+// still work inside the sandbox:
+//   - [credential] sections are dropped
+//   - userinfo is stripped from every URL-valued key (remote and submodule
+//     url, pushurl, http.proxy, insteadOf, pushInsteadOf) and from a URL in a
+//     section header, which is where `[url "https://token@host/"]` keeps it
+//   - http.extraHeader is dropped: it is how CI checkouts and some users store
+//     an Authorization header
+//   - sendemail.smtpPass and imap.pass are dropped
 func generateSafeRepoConfig(src, dst string) error {
 	file, err := os.Open(src)
 	if err != nil {
@@ -892,45 +897,50 @@ func generateSafeRepoConfig(src, dst string) error {
 	var out strings.Builder
 	scanner := bufio.NewScanner(file)
 
-	inRemote := false
-	inCredential := false
+	section := ""
+	dropping := false // in a dropped value that a trailing backslash continues
 
 	for scanner.Scan() {
-		raw := scanner.Text()
-		trimmed := strings.TrimSpace(raw)
+		line := scanner.Text()
 
-		if strings.HasPrefix(trimmed, "[") {
-			lower := strings.ToLower(trimmed)
-			inRemote = strings.HasPrefix(lower, "[remote")
-			inCredential = strings.HasPrefix(lower, "[credential")
-			if inCredential {
-				continue // drop the section header itself
-			}
-			out.WriteString(raw)
-			out.WriteByte('\n')
+		if dropping {
+			dropping = continuesOnNextLine(line)
 			continue
 		}
 
-		if inCredential {
+		if strings.HasPrefix(strings.TrimSpace(line), "[") {
+			header, rest := splitConfigHeader(line)
+			section = configSectionName(strings.TrimSpace(header))
+			if section != "credential" {
+				out.WriteString(stripHeaderCredentials(header))
+				out.WriteByte('\n')
+			}
+			// Git also reads a key that follows the header on the same line.
+			if strings.TrimSpace(rest) == "" {
+				continue
+			}
+			line = rest
+		}
+
+		if section == "credential" {
 			continue // drop section body
 		}
 
-		if inRemote {
-			if key, value, ok := splitConfigKV(trimmed); ok {
-				lk := strings.ToLower(key)
-				if lk == "url" || lk == "pushurl" {
-					indent := raw[:len(raw)-len(strings.TrimLeft(raw, " \t"))]
-					out.WriteString(indent)
-					out.WriteString(key)
-					out.WriteString(" = ")
-					out.WriteString(stripURLCredentials(value))
-					out.WriteByte('\n')
-					continue
+		if key, value, ok := splitConfigKV(strings.TrimSpace(line)); ok {
+			lk := strings.ToLower(key)
+			if secretConfigKeys[lk] || (section == "imap" && lk == "pass") {
+				dropping = continuesOnNextLine(line)
+				continue
+			}
+			if urlConfigKeys[lk] {
+				if stripped := stripValueCredentials(value); stripped != value {
+					indent := line[:len(line)-len(strings.TrimLeft(line, " \t"))]
+					line = indent + key + " = " + stripped
 				}
 			}
 		}
 
-		out.WriteString(raw)
+		out.WriteString(line)
 		out.WriteByte('\n')
 	}
 
@@ -939,6 +949,68 @@ func generateSafeRepoConfig(src, dst string) error {
 	}
 
 	return fsutil.WriteFileAtomicIfChanged(dst, []byte(out.String()), 0o644)
+}
+
+// urlConfigKeys are the keys, in any section, whose value is a URL that can
+// carry userinfo. Git reads key names without regard to case.
+var urlConfigKeys = map[string]bool{
+	"url": true, "pushurl": true, "proxy": true, "insteadof": true, "pushinsteadof": true,
+}
+
+// secretConfigKeys are the keys, in any section, whose value is a secret.
+var secretConfigKeys = map[string]bool{"extraheader": true, "smtppass": true}
+
+// configSectionName returns the lowercased section name of a header line:
+// "remote" for `[remote "origin"]`, "http" for `[http "https://host/"]`.
+func configSectionName(header string) string {
+	name := strings.TrimPrefix(header, "[")
+	if i := strings.IndexAny(name, " \t\".]"); i >= 0 {
+		name = name[:i]
+	}
+	return strings.ToLower(name)
+}
+
+// splitConfigHeader splits a line that opens a section into the header, up to
+// its closing bracket, and what follows it. A quoted subsection can hold a
+// bracket, as in `[url "https://[::1]/"]`.
+func splitConfigHeader(line string) (header, rest string) {
+	quoted := false
+	for i := 0; i < len(line); i++ {
+		switch c := line[i]; {
+		case c == '\\' && quoted:
+			i++
+		case c == '"':
+			quoted = !quoted
+		case c == ']' && !quoted:
+			return line[:i+1], line[i+1:]
+		}
+	}
+	return line, ""
+}
+
+// continuesOnNextLine reports whether a config line ends in the single
+// backslash that continues its value on the next line.
+func continuesOnNextLine(line string) bool {
+	return (len(line)-len(strings.TrimRight(line, "\\")))%2 == 1
+}
+
+// stripHeaderCredentials strips userinfo from a URL in a section header's
+// subsection, as in `[url "https://token@host/"]`.
+func stripHeaderCredentials(header string) string {
+	first, last := strings.IndexByte(header, '"'), strings.LastIndexByte(header, '"')
+	if first < 0 || last <= first {
+		return header
+	}
+	return header[:first+1] + stripURLCredentials(header[first+1:last]) + header[last:]
+}
+
+// stripValueCredentials applies stripURLCredentials to a value, which git lets
+// the user wrap in double quotes.
+func stripValueCredentials(value string) string {
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		return `"` + stripURLCredentials(value[1:len(value)-1]) + `"`
+	}
+	return stripURLCredentials(value)
 }
 
 // splitConfigKV splits a "key = value" line. Returns ok=false if there's no '='.
