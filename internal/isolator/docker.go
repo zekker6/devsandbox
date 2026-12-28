@@ -541,7 +541,7 @@ func (d *DockerIsolator) runAction(ctx context.Context, cfg *RunConfig, isoCfg *
 			return err
 		}
 		if d.usesMicroVMSession(sandboxCfg.ProxyEnabled) {
-			return d.runMicroVMSession(context.WithoutCancel(ctx), cmd, result.ContainerName, cfg.OnSandboxStart, isoCfg.SandboxHome, isoCfg.ProxyPort)
+			return d.runMicroVMSession(context.WithoutCancel(ctx), cmd, result.ContainerName, cfg.OnSandboxStart, egressGateDir(isoCfg.SandboxRoot), isoCfg.ProxyPort)
 		}
 		return asEngineOrCommandExit(cmd.Run())
 
@@ -639,7 +639,7 @@ func (d *DockerIsolator) usesMicroVMSession(proxyEnabled bool) bool {
 // reaches that netns; whether a guest listener is visible there depends on pasta,
 // so krun forward is best-effort in v2. Session registration itself is correct
 // regardless (it powers `devsandbox forward`/liveness).
-func (d *DockerIsolator) runMicroVMSession(ctx context.Context, cmd *exec.Cmd, containerName string, onStart func(nsPID int, nsPath string), sandboxHome string, proxyPort int) error {
+func (d *DockerIsolator) runMicroVMSession(ctx context.Context, cmd *exec.Cmd, containerName string, onStart func(nsPID int, nsPath string), gateDir string, proxyPort int) error {
 	// Egress lockdown is applied here, host-side, in the VMM's pasta netns (see
 	// egress.go for why it cannot run in-guest under libkrun TSI). It is gated to
 	// the same condition that sets DEVSANDBOX_EGRESS_LOCKDOWN in buildCommonArgs:
@@ -650,7 +650,7 @@ func (d *DockerIsolator) runMicroVMSession(ctx context.Context, cmd *exec.Cmd, c
 	// project. Fail-closed: if the path cannot be verified clean, abort the launch
 	// here - before cmd.Start() below - rather than boot the guest against a
 	// sentinel path that could spoof the gate.
-	lockdown, prepErr := prepareEgressLockdown(d.engine.microVM, runtime.GOOS, sandboxHome)
+	lockdown, prepErr := prepareEgressLockdown(d.engine.microVM, runtime.GOOS, gateDir)
 	if prepErr != nil {
 		return prepErr
 	}
@@ -714,7 +714,7 @@ func (d *DockerIsolator) runMicroVMSession(ctx context.Context, cmd *exec.Cmd, c
 				d.recordLockdownFailure(&lockdownMu, &lockdownErr, err, containerName, cancelResolve)
 				return
 			}
-			if err := writeEgressSentinel(sandboxHome); err != nil {
+			if err := writeEgressSentinel(gateDir); err != nil {
 				d.recordLockdownFailure(&lockdownMu, &lockdownErr, fmt.Errorf("write egress sentinel: %w", err), containerName, cancelResolve)
 				return
 			}
@@ -1658,7 +1658,11 @@ func (d *DockerIsolator) buildCommonArgs(cfg *Config) ([]string, error) {
 		// before exec'ing the workload - no in-guest NET_ADMIN is needed. Gated on
 		// Linux: the surgery uses nsenter into the VMM netns.
 		if runtime.GOOS == "linux" {
-			args = append(args, "-e", "DEVSANDBOX_EGRESS_LOCKDOWN=1")
+			if cfg.SandboxRoot == "" {
+				return nil, errors.New("sandbox root is not set: the egress gate has no directory")
+			}
+			args = append(args, "-e", "DEVSANDBOX_EGRESS_LOCKDOWN=1",
+				"-v", egressGateDir(cfg.SandboxRoot)+":"+egressGateMount+":ro")
 		}
 
 		// The egress-locked guest gets offline mise. Some mise backends' remote

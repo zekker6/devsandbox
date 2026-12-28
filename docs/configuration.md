@@ -444,7 +444,7 @@ this experimental release:
   VMM netns (via `nsenter --user --net`, as rootless userns-root) and applies the
   rules there. The in-guest shim does **not** touch routes (an in-guest `ip route
   del` has nothing to act on under TSI); it only **waits** for the host to finish
-  (a sentinel in the sandbox home) before running any guest-influenced code, so
+  (a file in a host directory that the guest can only read) before running any guest-influenced code, so
   untrusted code never runs while direct egress is still open. The lockdown is
   **fail-closed** (the microVM is torn down and the launch aborts if any step
   errors), scoped to krun + proxy on Linux. No in-guest `NET_ADMIN` is granted.

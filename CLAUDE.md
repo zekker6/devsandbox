@@ -121,7 +121,10 @@ invariants are load-bearing, each of them the reason a gap that used to exist is
 - **The lockdown lands before the workload exists.** On bwrap it is rendered into pasta's wrapper prologue, which runs as
   root in pasta's user namespace holding `CAP_NET_ADMIN` over the netns *before* it execs bwrap; on krun the in-guest
   shim waits on a sentinel. Applying rules after the sandbox starts - the obvious `nsenter`-after-launch shape - reopens
-  a window in which untrusted code runs with egress open. Do not move it later.
+  a window in which untrusted code runs with egress open. Do not move it later. The krun sentinel is in
+  `<root>/egress-gate` (`egressGateDir`), which the guest mounts read-only: in the sandbox home, another session of the
+  same project could create it and release the guest before the rules landed. The shim has no fallback to the home: a
+  binary and an image from different sides of that change time out, fail-closed.
 - **One rule set, two application mechanisms.** krun applies the `[][]string` lists via `nsenter`, bwrap renders the same
   lists into a shell script. Both backends' posture then diverges only by someone deliberately editing shared code, never
   by drift. A backend-specific rule belongs in `Lockdown`, not in a second builder.

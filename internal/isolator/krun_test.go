@@ -92,6 +92,7 @@ func TestKrunIsolator_ProxyHostAlias(t *testing.T) {
 	iso := newKrunTestIsolator()
 	cfg := &Config{
 		ProjectDir:     "/tmp/test-project",
+		SandboxRoot:    "/tmp/test-root",
 		SandboxHome:    "/tmp/test-sandbox",
 		HomeDir:        "/home/testuser",
 		Shell:          "/bin/bash",
@@ -211,6 +212,7 @@ func TestKrunIsolator_EgressLockdown_WithProxy(t *testing.T) {
 	iso := newKrunTestIsolator()
 	cfg := &Config{
 		ProjectDir:   "/tmp/test-project",
+		SandboxRoot:  "/tmp/test-root",
 		SandboxHome:  "/tmp/test-sandbox",
 		HomeDir:      "/home/testuser",
 		Shell:        "/bin/bash",
@@ -236,6 +238,15 @@ func TestKrunIsolator_EgressLockdown_WithProxy(t *testing.T) {
 	if runtime.GOOS == "linux" {
 		if !strings.Contains(argsStr, "DEVSANDBOX_EGRESS_LOCKDOWN=1") {
 			t.Errorf("krun proxy mode on linux must request egress lockdown, got: %s", argsStr)
+		}
+		// The guest reads the host's signal from a directory outside the
+		// sandbox home, mounted read-only.
+		if want := "/tmp/test-root/egress-gate:/tmp/.devsandbox-egress:ro"; !slices.Contains(args, want) {
+			t.Errorf("krun proxy mode on linux must mount the egress gate as %s, got: %s", want, argsStr)
+		}
+		cfg.SandboxRoot = ""
+		if _, err := iso.buildCommonArgs(cfg); err == nil {
+			t.Error("buildCommonArgs without a sandbox root must fail: the guest would wait on a gate nothing mounts")
 		}
 	} else if strings.Contains(argsStr, "DEVSANDBOX_EGRESS_LOCKDOWN") {
 		t.Errorf("krun egress lockdown is linux-only, got: %s", argsStr)

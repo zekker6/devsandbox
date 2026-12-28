@@ -5,10 +5,13 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 
 	"devsandbox/internal/egress"
+	"devsandbox/internal/sandbox"
 )
 
 // The rule-content assertions (route command shape, backend detection, and the
@@ -221,13 +224,11 @@ func TestEgressSentinelRoundTrip(t *testing.T) {
 	}
 }
 
-// TestRemoveEgressSentinel_ClearsStaleDirectory is the regression guard for the
-// stale-directory sentinel spoof: an untrusted run leaves a non-empty directory
-// at the sentinel path in the persistent, guest-writable home. os.Remove could
-// not delete it (returning an error the old code discarded), so the guest could
-// boot against a path a later `mkdir`+populate could turn into a spoofed
-// sentinel. removeEgressSentinel must clear the whole subtree and report success
-// only when the path is verifiably gone.
+// TestRemoveEgressSentinel_ClearsStaleDirectory is the regression guard for a
+// non-empty directory at the sentinel path. os.Remove could not delete it
+// (returning an error the old code discarded), so the guest could boot against
+// a path that was not clean. removeEgressSentinel must clear the whole subtree
+// and report success only when the path is verifiably gone.
 func TestRemoveEgressSentinel_ClearsStaleDirectory(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, egressSentinelName)
@@ -350,6 +351,24 @@ func TestPrepareEgressLockdown(t *testing.T) {
 		applied, err := prepareEgressLockdown(true, "darwin", "/nonexistent")
 		if applied || err != nil {
 			t.Fatalf("prepareEgressLockdown(darwin) = (%v,%v), want (false,nil)", applied, err)
+		}
+	})
+
+	t.Run("creates a private gate directory", func(t *testing.T) {
+		gate := filepath.Join(t.TempDir(), "egress-gate")
+		applied, err := prepareEgressLockdown(true, "linux", gate)
+		if !applied || err != nil {
+			t.Fatalf("prepareEgressLockdown = (%v,%v), want (true,nil)", applied, err)
+		}
+		info, err := os.Stat(gate)
+		if err != nil {
+			t.Fatalf("gate directory not created: %v", err)
+		}
+		if perm := info.Mode().Perm(); perm != 0o700 {
+			t.Errorf("gate directory mode = %o, want 700", perm)
+		}
+		if err := writeEgressSentinel(gate); err != nil {
+			t.Fatalf("writeEgressSentinel: %v", err)
 		}
 	})
 
@@ -579,5 +598,36 @@ func TestLockdownGuestEgressWith_ArgvUnchanged(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("krun lockdown argv changed by the extraction:\n got = %v\nwant = %v", got, want)
+	}
+}
+
+// TestEgressGate_OutsideSandboxHome pins where the gate is: beside the sandbox
+// home. In the home, a session of the same project on another backend could
+// create the sentinel and release the guest before the rules land.
+func TestEgressGate_OutsideSandboxHome(t *testing.T) {
+	root := filepath.Join(t.TempDir(), "project-0123abcd")
+	gate := egressGateDir(root)
+	home := sandbox.SandboxHomePath(root)
+	if rel, err := filepath.Rel(home, gate); err != nil || !strings.HasPrefix(rel, "..") {
+		t.Errorf("egress gate %s is inside the sandbox home %s", gate, home)
+	}
+	if filepath.Dir(gate) != root {
+		t.Errorf("egress gate %s is not a direct child of the sandbox root %s", gate, root)
+	}
+}
+
+// TestEgressGate_ShimConstantsInSync reads the shim source, because the shim
+// cannot import this package: a mount point or a file name that differs makes
+// every krun launch in proxy mode wait for its whole timeout and then fail.
+func TestEgressGate_ShimConstantsInSync(t *testing.T) {
+	src, err := os.ReadFile(filepath.Join("..", "..", "cmd", "devsandbox-shim", "egress.go"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, want := range map[string]string{"egressGateDir": egressGateMount, "egressSentinelName": egressSentinelName} {
+		re := regexp.MustCompile(`(?m)^\s*` + name + `\s*=\s*` + regexp.QuoteMeta(strconv.Quote(want)) + `$`)
+		if !re.Match(src) {
+			t.Errorf("cmd/devsandbox-shim/egress.go does not set %s to %q", name, want)
+		}
 	}
 }

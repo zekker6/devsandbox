@@ -12,10 +12,12 @@ const (
 	// only) to tell the shim to wait for the host to lock guest egress before
 	// running the workload. docker and non-proxy runs never set it.
 	envEgressLockdown = "DEVSANDBOX_EGRESS_LOCKDOWN"
-	// egressSentinelName is created in the sandbox home by the host
+	// egressSentinelName is created in egressGateDir by the host
 	// (internal/isolator) once it has locked the guest's egress to the proxy
-	// gateway. Must match the isolator constant.
-	egressSentinelName = ".devsandbox-egress-locked"
+	// gateway. egressGateDir is a read-only mount of a host directory that no
+	// sandbox can write. Both must match the isolator constants.
+	egressGateDir      = "/tmp/.devsandbox-egress"
+	egressSentinelName = "locked"
 	// egressReadyTimeout bounds the wait. The host kills the microVM on lockdown
 	// failure, so this only elapses if the host died entirely - in which case
 	// aborting (fail-closed) is the correct outcome.
@@ -39,22 +41,17 @@ func egressLockdownRequested() bool {
 // code never runs while direct egress is still open. Fail-closed: a timeout is
 // returned so the caller aborts rather than exec with open egress.
 func waitForEgressReady() error {
-	return waitForEgressSentinel(filepath.Join(sandboxHome, egressSentinelName), egressReadyTimeout)
+	return waitForEgressSentinel(filepath.Join(egressGateDir, egressSentinelName), egressReadyTimeout)
 }
 
 // waitForEgressSentinel polls for path until it is a regular file or timeout
 // elapses. Split from waitForEgressReady so it is unit-testable against an
 // arbitrary path.
 //
-// Only a regular file is accepted. The sentinel lives in the persistent,
-// guest-writable sandbox home, so a previous untrusted run could pre-create a
-// directory, or a symlink pointing at a regular file it controls, at this path.
-// os.Lstat (never os.Stat) inspects the entry itself, not a symlink's target, so
-// a planted symlink is seen as a symlink - IsRegular() is false - and is not
-// followed. This gate independently refuses any non-regular entry as the
-// go-signal, regardless of the host's pre-launch clear - only the host's
-// writeEgressSentinel produces a true regular file, so a spoofed directory or
-// symlink is ignored and the wait times out (fail-closed).
+// Only a regular file is accepted, and os.Lstat (never os.Stat) inspects the
+// entry itself, so a directory or a symlink at this path is not the go-signal
+// and the wait times out (fail-closed). The host's writeEgressSentinel is the
+// only writer: the directory is read-only in the guest.
 func waitForEgressSentinel(path string, timeout time.Duration) error {
 	deadline := time.Now().Add(timeout)
 	for {

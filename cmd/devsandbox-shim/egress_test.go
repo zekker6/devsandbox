@@ -83,13 +83,12 @@ func TestWaitForEgressSentinel_Timeout(t *testing.T) {
 	}
 }
 
-// TestWaitForEgressSentinel_RejectsDirectory is the regression guard for the
-// stale-directory sentinel spoof. The sentinel lives in the persistent,
-// guest-writable home, so an untrusted run can pre-create a DIRECTORY at the
-// sentinel path. The old Stat-only gate accepted anything that existed and would
-// release the workload while direct egress was still open. Only a regular file -
-// which only the host's writeEgressSentinel produces - must satisfy the gate; a
-// directory must be ignored so the wait times out fail-closed.
+// TestWaitForEgressSentinel_RejectsDirectory is the regression guard for a
+// DIRECTORY at the sentinel path. The old Stat-only gate accepted anything that
+// existed and would release the workload while direct egress was still open.
+// Only a regular file - which only the host's writeEgressSentinel produces -
+// must satisfy the gate; a directory must be ignored so the wait times out
+// fail-closed.
 func TestWaitForEgressSentinel_RejectsDirectory(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, egressSentinelName)
@@ -102,12 +101,11 @@ func TestWaitForEgressSentinel_RejectsDirectory(t *testing.T) {
 }
 
 // TestWaitForEgressSentinel_RejectsSymlinkToRegularFile hardens the gate against
-// a symlink spoof. The sentinel path lives in the persistent, guest-writable home,
-// so an untrusted run could plant a symlink there pointing at a real regular file
-// it controls. os.Stat would FOLLOW the link and its IsRegular() check would pass,
-// releasing the workload while direct egress is still open. os.Lstat inspects the
-// link itself (ModeSymlink, not regular), so the gate must keep polling and time
-// out fail-closed.
+// a symlink at the sentinel path that points at a regular file. os.Stat would
+// FOLLOW the link and its IsRegular() check would pass, releasing the workload
+// while direct egress is still open. os.Lstat inspects the link itself
+// (ModeSymlink, not regular), so the gate must keep polling and time out
+// fail-closed.
 func TestWaitForEgressSentinel_RejectsSymlinkToRegularFile(t *testing.T) {
 	dir := t.TempDir()
 	target := filepath.Join(dir, "attacker-file")

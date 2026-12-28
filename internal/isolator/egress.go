@@ -25,12 +25,27 @@ const egressCommandTimeout = 15 * time.Second
 // indefinitely.
 const egressWaitDelay = 2 * time.Second
 
-// egressSentinelName is the file the host writes into the sandbox home once it
-// has locked the krun guest's egress to the proxy gateway. The in-guest shim
-// waits for this file (shared into the guest over virtio-fs) before exec'ing the
-// workload, so untrusted code never runs while direct egress is still open. Kept
-// in sync with the shim constant in cmd/devsandbox-shim/egress.go.
-const egressSentinelName = ".devsandbox-egress-locked"
+// The egress gate is how the host tells the krun guest that its egress is
+// locked to the proxy gateway. The host creates egressSentinelName in
+// egressGateDir, the guest sees that directory read-only at egressGateMount,
+// and the in-guest shim waits for the file before it execs the workload, so
+// untrusted code never runs while direct egress is still open.
+//
+// The directory is beside the sandbox home, not in it. In the home, any code
+// that can write it - a bwrap session of the same project runs at the same
+// time - could create the file and release the guest before the rules land, or
+// hold the name and fail every launch. The mount point and the file name are
+// kept in sync with cmd/devsandbox-shim/egress.go.
+const (
+	egressGateDirName  = "egress-gate"
+	egressGateMount    = "/tmp/.devsandbox-egress"
+	egressSentinelName = "locked"
+)
+
+// egressGateDir returns the host directory of the egress gate for a sandbox.
+func egressGateDir(sandboxRoot string) string {
+	return filepath.Join(sandboxRoot, egressGateDirName)
+}
 
 // Why the lockdown runs host-side for krun (and not in the guest like bwrap):
 // under libkrun the guest uses TSI (transparent socket interception) - it has no
@@ -206,37 +221,27 @@ func runEgressCommand(name string, args ...string) error {
 }
 
 // writeEgressSentinel signals the guest shim that egress is locked by creating
-// the sentinel file in the sandbox home (shared into the guest via virtio-fs).
+// the sentinel in the gate directory.
 //
-// It creates the file with O_CREATE|O_EXCL so it never writes THROUGH a symlink:
-// under O_CREATE|O_EXCL the kernel refuses to follow a final-component symlink and
-// fails with EEXIST. The sandbox home is persistent and guest-writable, so an
-// entry could exist at this path; removeEgressSentinel cleared it just before boot,
-// so O_EXCL normally creates a fresh file and, if anything raced back into place,
-// fails closed instead of following it.
-func writeEgressSentinel(sandboxHome string) error {
-	path := filepath.Join(sandboxHome, egressSentinelName)
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+// O_EXCL makes a leftover fail the launch instead of counting as this run's
+// signal: removeEgressSentinel cleared the name just before boot.
+func writeEgressSentinel(gateDir string) error {
+	path := filepath.Join(gateDir, egressSentinelName)
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return fmt.Errorf("create egress sentinel %s: %w", path, err)
 	}
 	return f.Close()
 }
 
-// removeEgressSentinel clears any stale sentinel before a launch so the guest
-// waits for THIS run's lockdown rather than honoring a file left by a previous
-// run of the same project.
+// removeEgressSentinel clears the sentinel of a previous run before a launch,
+// so the guest waits for THIS run's lockdown.
 //
-// It is fail-closed: the sentinel path lives in the persistent, guest-writable
-// sandbox home, so an untrusted run could have left a directory (or a populated
-// subtree), or a symlink, there. os.RemoveAll clears such an entry, and the
-// follow-up os.Lstat verifies the path is actually gone. Lstat (never Stat) is
-// used so a leftover DANGLING symlink still counts as "present" - Stat would
-// follow it, get ENOENT, and wrongly report the path clear. Any residual entry is
-// returned as an error so the caller aborts the launch rather than boot the guest
-// against an unclean sentinel path that could spoof the gate.
-func removeEgressSentinel(sandboxHome string) error {
-	path := filepath.Join(sandboxHome, egressSentinelName)
+// It is fail-closed: os.Lstat verifies that the name is gone, and any entry
+// that is still there is returned as an error, so the caller aborts the launch
+// rather than boot the guest against a signal it did not give.
+func removeEgressSentinel(gateDir string) error {
+	path := filepath.Join(gateDir, egressSentinelName)
 	if err := os.RemoveAll(path); err != nil {
 		return fmt.Errorf("clear stale egress sentinel %s: %w", path, err)
 	}
@@ -249,18 +254,21 @@ func removeEgressSentinel(sandboxHome string) error {
 }
 
 // prepareEgressLockdown runs the pre-boot half of the egress lockdown: it reports
-// whether lockdown applies (krun microVM on Linux) and clears any stale sentinel
-// so the guest waits for THIS run's lockdown rather than a file a previous run of
-// the same project left behind. It is fail-closed - a non-nil error means the
-// sentinel path could not be verified clean, and the caller MUST abort the launch
-// BEFORE starting the guest, or untrusted code could boot against a spoofable
-// sentinel while direct egress is still open. Split out from runMicroVMSession so
-// that abort-before-boot contract is unit-testable without starting a microVM.
-func prepareEgressLockdown(microVM bool, goos, sandboxHome string) (bool, error) {
+// whether lockdown applies (krun microVM on Linux), creates the gate directory
+// the guest mounts, and clears the sentinel of a previous run. It is fail-closed -
+// a non-nil error means the gate could not be verified clean, and the caller MUST
+// abort the launch BEFORE starting the guest, or untrusted code could boot against
+// a stale sentinel while direct egress is still open. Split out from
+// runMicroVMSession so that abort-before-boot contract is unit-testable without
+// starting a microVM.
+func prepareEgressLockdown(microVM bool, goos, gateDir string) (bool, error) {
 	if !microVM || goos != "linux" {
 		return false, nil
 	}
-	if err := removeEgressSentinel(sandboxHome); err != nil {
+	if err := os.MkdirAll(gateDir, 0o700); err != nil {
+		return true, fmt.Errorf("krun egress lockdown failed (fail-closed): create egress gate: %w", err)
+	}
+	if err := removeEgressSentinel(gateDir); err != nil {
 		return true, fmt.Errorf("krun egress lockdown failed (fail-closed): %w", err)
 	}
 	return true, nil
