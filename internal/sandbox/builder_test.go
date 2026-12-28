@@ -1186,7 +1186,7 @@ func TestBuilder_AddProxyEnvironment_ExtraEnv(t *testing.T) {
 }
 
 func TestBuilder_AddEnvironment_EnvPassthrough(t *testing.T) {
-	t.Setenv("PASSTHROUGH_SET", "hello")
+	t.Setenv("PASSTHROUGH_SET", "passthrough-value")
 	// Deliberately do NOT set PASSTHROUGH_UNSET
 
 	cfg := &Config{
@@ -1200,14 +1200,15 @@ func TestBuilder_AddEnvironment_EnvPassthrough(t *testing.T) {
 	b := NewBuilder(cfg)
 	b.AddEnvironment()
 
-	args := b.Build()
-	argsStr := strings.Join(args, " ")
-
-	if !strings.Contains(argsStr, "PASSTHROUGH_SET") {
-		t.Error("expected PASSTHROUGH_SET to be passed through")
+	// The value goes to bwrap through the private argument file: the command
+	// line is readable by every local user.
+	if want := []string{"--setenv", "PASSTHROUGH_SET", "passthrough-value"}; !slices.Equal(b.SecretArgs(), want) {
+		t.Errorf("SecretArgs() = %v, want %v (PASSTHROUGH_UNSET is not set on the host)", b.SecretArgs(), want)
 	}
-	if strings.Contains(argsStr, "PASSTHROUGH_UNSET") {
-		t.Error("PASSTHROUGH_UNSET should not appear (not set on host)")
+	for _, arg := range b.Build() {
+		if strings.Contains(arg, "PASSTHROUGH_") || strings.Contains(arg, "passthrough-value") {
+			t.Errorf("Build() carries a passed-through variable in %q", arg)
+		}
 	}
 }
 

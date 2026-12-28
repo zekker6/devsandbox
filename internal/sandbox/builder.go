@@ -1473,9 +1473,12 @@ func (b *Builder) AddEnvironment() *Builder {
 		}
 	}
 
-	// Pass through user-configured host environment variables
+	// Pass through user-configured host environment variables. They take the
+	// SetSecretEnv route, because a passed-through variable is often a token.
 	for _, name := range b.cfg.EnvPassthrough {
-		b.SetEnvIfSet(name)
+		if value := os.Getenv(name); value != "" {
+			b.SetSecretEnv(name, value)
+		}
 	}
 
 	// Explicit env vars from config.sandbox.environment; override everything above.

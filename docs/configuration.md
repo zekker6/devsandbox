@@ -628,6 +628,7 @@ as a shell does.
 
 # Pass host environment variables into the sandbox.
 # Listed variables are copied from the host; unset variables are silently skipped.
+# The values do not appear on the bwrap or container engine command line.
 # env_passthrough = ["MY_API_KEY", "CUSTOM_TOOL_CONFIG"]
 
 # Control visibility of .devsandbox.toml inside the sandbox
@@ -689,7 +690,7 @@ command = ["fnox", "get", "DB_PASSWORD"]   # global config only
 - `file = "..."` that cannot be read - startup error.
 - `command = [...]` that fails or prints nothing - startup error.
 
-**The sandbox can read every value set here.** For an HTTP token, use [proxy credentials](#proxy-credentials) instead, which keep it on the host. Values from `command` are kept off the bwrap and container engine command lines, so other local users do not see them in `ps`. Values from `value`, `env` and `file` do appear there.
+**The sandbox can read every value set here.** For an HTTP token, use [proxy credentials](#proxy-credentials) instead, which keep it on the host. Values from `command` are kept off the bwrap and container engine command lines, so other local users do not see them in `ps`. Variables from `env_passthrough` are kept off them too. Values from `value`, `env` and `file` do appear there.
 
 On the docker and krun backends, a `command` value reaches the engine CLI through its own environment. A `command` therefore cannot set a variable that the CLI reads itself: `PATH`, `HOME`, `TMPDIR`, the proxy variables, and names that start with `DOCKER_`, `CONTAINER`, `PODMAN_`, `XDG_`, `LD_`, `DYLD_` or `SSL_CERT_`. The launch stops and names the variable.
 

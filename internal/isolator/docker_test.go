@@ -2500,3 +2500,52 @@ func TestDockerIsolator_ConfigHash_IgnoresAuthToken(t *testing.T) {
 		t.Error("configHash changed with the auth token; a kept container would be recreated every session")
 	}
 }
+
+// TestBuildCommonArgs_KeepsPassthroughValueOutOfArgv pins how a passed-through
+// host variable reaches the container: named as a bare `-e NAME`, so that the
+// engine CLI reads the value from its own environment. The CLI's command line
+// is readable by every local user for the whole session.
+func TestBuildCommonArgs_KeepsPassthroughValueOutOfArgv(t *testing.T) {
+	const value = "passthrough-value-0123456789"
+	t.Setenv("PASSTHROUGH_TOKEN", value)
+	t.Setenv("NO_PROXY", "internal.example")
+	iso := NewDockerIsolator(DockerConfig{})
+	iso.imageTag = "test:latest"
+	cfg := &Config{
+		ProjectDir:     "/tmp/test-project",
+		SandboxHome:    "/tmp/test-sandbox",
+		HomeDir:        "/home/testuser",
+		Shell:          "/bin/bash",
+		EnvPassthrough: []string{"PASSTHROUGH_TOKEN", "PASSTHROUGH_UNSET", "NO_PROXY"},
+	}
+
+	args, err := iso.buildCommonArgs(cfg)
+	if err != nil {
+		t.Fatalf("buildCommonArgs: %v", err)
+	}
+	for _, arg := range args {
+		if strings.Contains(arg, value) {
+			t.Errorf("argv carries the passed-through value in %q", arg)
+		}
+		if strings.Contains(arg, "PASSTHROUGH_UNSET") {
+			t.Errorf("argv names a variable that is not set on the host: %q", arg)
+		}
+	}
+	bare := false
+	for i := 0; i+1 < len(args); i++ {
+		if args[i] == "-e" && args[i+1] == "PASSTHROUGH_TOKEN" {
+			bare = true
+		}
+	}
+	if !bare {
+		t.Errorf("argv lacks a bare -e PASSTHROUGH_TOKEN: %v", args)
+	}
+	// The CLI can run with NO_PROXY=* in its own environment (commandEnv), so
+	// a bare name would give the container that wildcard.
+	if !slices.Contains(args, "NO_PROXY=internal.example") {
+		t.Errorf("argv lacks NO_PROXY with the host value: %v", args)
+	}
+	if env := iso.commandEnv(cfg); env != nil {
+		t.Errorf("commandEnv = %d entries, want nil so that the CLI inherits the host value", len(env))
+	}
+}

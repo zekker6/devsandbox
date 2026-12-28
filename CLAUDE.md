@@ -196,6 +196,11 @@ The per-session proxy credential is the one secret devsandbox itself hands the s
   `NO_PROXY` is never bare in argv, so the wildcard reaches the CLI only and the container keeps its explicit value.
   `TestBuilder_AddProxyEnvironment_KeepsCredentialOutOfArgv` and `TestProxyEnvArgs_KeepsCredentialOutOfArgv` grep the
   rendered argv for the token; a new place that spells a `Secret` value into argv fails there.
+- **`env_passthrough` takes the same route.** A passed-through variable is often a token, so the bwrap builder sends it
+  through `SetSecretEnv`, and docker and krun name it as a bare `-e NAME` that the engine CLI values from its inherited
+  environment. `NO_PROXY` keeps its value in argv: `commandEnv` sets that name to `*` for the CLI, and a bare name would
+  give the container the wildcard. `sandbox.environment` values from `value`, `env` and `file` still go in argv, and
+  `docs/configuration.md` says so.
 - **One argv builder per exec path.** `docker.go`'s `execCommand` builds the workload exec from `buildExecArgs` and
   `commandEnv`, and `installMiseTools` goes through `miseExecArgs` for the same reason: a second hand-assembled
   `docker exec` argv silently dropped the re-injected credential on every reused `keep_container` container, so the

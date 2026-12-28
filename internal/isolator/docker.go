@@ -1543,10 +1543,19 @@ func (d *DockerIsolator) buildCommonArgs(cfg *Config) ([]string, error) {
 		args = append(args, "-e", k+"="+cfg.Environment[k])
 	}
 
-	// Pass through host environment variables
+	// Pass through host environment variables, named without a value: the
+	// engine CLI then reads the value from its own environment, which is the
+	// host's. A passed-through variable is often a token, and argv is readable
+	// by every local user. NO_PROXY keeps its value, because commandEnv sets
+	// that name to a wildcard for the CLI itself.
 	for _, name := range cfg.EnvPassthrough {
-		if val, ok := os.LookupEnv(name); ok {
+		val, ok := os.LookupEnv(name)
+		switch {
+		case !ok:
+		case strings.EqualFold(name, "NO_PROXY"):
 			args = append(args, "-e", name+"="+val)
+		default:
+			args = append(args, "-e", name)
 		}
 	}
 
