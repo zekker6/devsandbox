@@ -610,6 +610,9 @@ devsandbox sessions
 devsandbox sessions --json
 ```
 
+The `BACKEND` column, after `NAME`, shows the isolation backend of each session. A session that an older devsandbox
+started shows `(unknown)`.
+
 ## Troubleshooting
 
 ### Checking Installation

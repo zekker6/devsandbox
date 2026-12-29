@@ -1013,6 +1013,10 @@ In `readonly` mode the sandbox sees a copy of the project's `.git/config` with t
 The rest of the file stays as it is. devsandbox knows only the keys that git defines. A token that another tool
 stores in `.git/config` under its own key stays readable in the sandbox, so keep such a token out of that file.
 
+If the file has a section header that does not close, or ends in the middle of a continued value, devsandbox cannot
+find the credentials in it. Git rejects such a file too. The launch continues with a warning, and the sandbox gets an
+empty repository config until you repair the file.
+
 ##### What readwrite carries
 
 In `readwrite` mode devsandbox mounts your `~/.gitconfig` rather than generating a copy, so nothing is

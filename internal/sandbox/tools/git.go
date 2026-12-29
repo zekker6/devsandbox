@@ -897,7 +897,13 @@ func generateSafeRepoConfig(src, dst string) error {
 
 	data, err := SanitizeRepoConfig(file, false)
 	if err != nil {
-		return err
+		// Reported, not returned: builder.go aborts the launch on a Setup error,
+		// and a session in another git mode can write this file, so it could
+		// stop every later launch. The copy is written empty and not left out:
+		// with no copy to bind, the sandbox reads the file itself, and nothing
+		// has removed its credentials.
+		notice.Alert("git: %s could not be sanitized (%v); the sandbox gets an empty repository config until you repair the file", src, err)
+		data = nil
 	}
 	return fsutil.WriteFileAtomicIfChanged(dst, data, 0o644)
 }

@@ -1244,6 +1244,49 @@ func TestGit_Setup_ReadOnlyMode_GeneratesSafeRepoConfig(t *testing.T) {
 	}
 }
 
+// A config that git cannot parse must not stop the launch: a session in another
+// git mode can write the file. It must not reach the sandbox either, because
+// its credentials were not removed.
+func TestGit_Setup_ReadOnlyMode_MalformedRepoConfig(t *testing.T) {
+	for name, config := range map[string]string{
+		"unterminated section":      "[remote \"origin\"]\n\turl = https://ghp_supersecret@github.com/user/repo.git\n[core\n",
+		"unterminated continuation": "[remote \"origin\"]\n\turl = https://ghp_supersecret@github.com/user/\\",
+	} {
+		t.Run(name, func(t *testing.T) {
+			homeDir := t.TempDir()
+			sandboxHome := t.TempDir()
+			projectDir := filepath.Join(homeDir, "project")
+			// A copy from an earlier launch must not stay in place of this one.
+			safePath := generatedPath(sandboxHome, ".git-config.safe")
+			for _, dir := range []string{filepath.Join(projectDir, ".git"), filepath.Dir(safePath)} {
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			writeFile(t, filepath.Join(projectDir, ".git", "config"), config)
+			writeFile(t, safePath, "[remote \"origin\"]\n\turl = https://github.com/user/old.git\n")
+			isolateGitEnv(t, homeDir)
+			stderr := captureNotices(t)
+
+			g := &Git{}
+			g.Configure(GlobalConfig{ProjectDir: projectDir}, map[string]any{"mode": "readonly"})
+			if err := g.Setup(homeDir, sandboxHome); err != nil {
+				t.Fatalf("Setup failed: %v", err)
+			}
+			if !strings.Contains(stderr.String(), "could not be sanitized") {
+				t.Errorf("no alert for the malformed config: %s", stderr)
+			}
+			data, err := os.ReadFile(safePath)
+			if err != nil {
+				t.Fatalf("no safe repo config to put over the file: %v", err)
+			}
+			if len(data) != 0 {
+				t.Errorf("safe repo config = %q, want it empty", data)
+			}
+		})
+	}
+}
+
 // TestGit_Setup_ReadOnlyMode_RepoConfigDestinationIsSymlink pins that the safe
 // repo config is written through the destination *name*, never through a link
 // found there.
