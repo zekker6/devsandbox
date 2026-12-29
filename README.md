@@ -322,15 +322,17 @@ devsandbox logs proxy --json         # JSON export for scripting
 
 # Interactive request approval
 devsandbox --proxy --filter-default=ask
-# Then in another terminal:
+# In another terminal, before or after:
 devsandbox proxy monitor
+# Or show the requests in your own tool, as JSON lines
+devsandbox proxy monitor --json --observe
 ```
 
 On Linux, proxy mode uses [pasta](https://passt.top/) for network namespace isolation (embedded, no install needed). On macOS, it uses per-project Docker networks.
 
 The proxy URL handed to the sandbox carries a per-session credential, so no other local process can use the proxy or the credentials it injects. Debug output omits that credential from wrapper logs and audit receivers; see [Proxy authentication](docs/proxy.md#proxy-authentication).
 
-See [Proxy Mode docs](docs/proxy.md) for filtering rules, log formats, and remote logging setup. Audit-grade structured logging - per-session metadata, lifecycle events, and security events forwarded to syslog/OTLP - is documented under [Audit Logging](docs/configuration.md#audit-logging).
+See [Proxy Mode docs](docs/proxy.md) for filtering rules, log formats, and remote logging setup, and [Integrations](docs/proxy.md#integrations) for watching or answering requests from your own tool. Audit-grade structured logging - per-session metadata, lifecycle events, and security events forwarded to syslog/OTLP - is documented under [Audit Logging](docs/configuration.md#audit-logging).
 
 ## Installation Details
 
@@ -426,6 +428,7 @@ devsandbox sessions                 # List running sandbox sessions
 devsandbox forward 3000             # Forward a host port into a running sandbox
 devsandbox logs proxy               # View proxy logs
 devsandbox logs proxy -f            # Follow logs in real-time
+devsandbox proxy monitor            # Approve or block requests in ask mode
 devsandbox tools list               # List available tools
 devsandbox tools check              # Verify tool setup
 devsandbox trust add <path>         # Trust a local .devsandbox.toml

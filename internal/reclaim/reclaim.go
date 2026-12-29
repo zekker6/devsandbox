@@ -13,7 +13,7 @@
 // This package imports the owning packages (internal/bwrap, internal/sandbox,
 // internal/sandbox/tools, internal/session, internal/egress,
 // internal/herdrstate, internal/logrotate, internal/notice,
-// internal/probecache, internal/proxy).
+// internal/probecache, internal/procstate, internal/proxy).
 // The owners must never import internal/reclaim: every Sweep is a plain
 // function with plain arguments, so no owner needs the Location type, and that
 // is what keeps the catalogue free of cycles. Nothing outside cmd/ imports
@@ -53,6 +53,7 @@ import (
 	"devsandbox/internal/logrotate"
 	"devsandbox/internal/notice"
 	"devsandbox/internal/probecache"
+	"devsandbox/internal/procstate"
 	"devsandbox/internal/proxy"
 	"devsandbox/internal/sandbox"
 	"devsandbox/internal/sandbox/tools"
@@ -301,6 +302,20 @@ var catalogue = []Location{
 		PerSandbox: true,
 		Path: func(t Target) string {
 			return filepath.Join(t.SandboxRoot, proxy.LogBaseDirName, proxy.InternalLogDirName)
+		},
+	},
+	// Ask sockets: one Unix socket per ask-mode session, named by the
+	// devsandbox pid. The session unlinks its own at exit and every ask-mode
+	// launch of the sandbox sweeps too; a kill leaves the file. A socket goes
+	// once its pid is dead. A pid the probe cannot resolve is kept with no age
+	// backstop: the leak is one socket file, and unlinking the socket of a
+	// live session cuts it off from every monitor that has not dialed yet.
+	{
+		Name:       "ask sockets",
+		PerSandbox: true,
+		Path:       func(t Target) string { return proxy.AskSocketDir(t.SandboxRoot) },
+		Sweep: func(t Target) (int, error) {
+			return proxy.SweepAskSockets(proxy.AskSocketDir(t.SandboxRoot), procstate.Probe)
 		},
 	},
 }

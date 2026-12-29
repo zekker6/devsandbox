@@ -23,6 +23,8 @@ import (
 	"time"
 
 	"github.com/elazarl/goproxy"
+
+	"devsandbox/internal/logging"
 )
 
 func TestNewServer(t *testing.T) {
@@ -1334,18 +1336,13 @@ func TestServer_CredentialInjector_SpecificityOrder(t *testing.T) {
 }
 
 func TestHandleAskMode_RequestIDsAreRandom(t *testing.T) {
-	dir := shortTempDir(t)
-	askServer, err := NewAskServer(dir, log.New(io.Discard, "", 0))
-	if err != nil {
-		t.Fatalf("NewAskServer failed: %v", err)
-	}
-	defer func() { _ = askServer.Close() }()
+	askServer := newTestAskServer(t, shortTempDir(t), discardLogger())
 
 	var (
 		idsMu sync.Mutex
 		ids   []string
 	)
-	startMonitor(t, askServer, dir, func(req AskRequest) AskResponse {
+	startMonitor(t, askServer, func(req AskRequest) AskResponse {
 		idsMu.Lock()
 		ids = append(ids, req.ID)
 		idsMu.Unlock()
@@ -1358,13 +1355,13 @@ func TestHandleAskMode_RequestIDsAreRandom(t *testing.T) {
 	proxy.Logger = log.New(io.Discard, "", 0)
 	s := &Server{
 		proxy:    proxy,
-		askQueue: NewAskQueue(askServer, nil, 5*time.Second, log.New(io.Discard, "", 0)),
+		askQueue: NewAskQueue(askServer, nil, 5*time.Second),
 	}
 	req := httptest.NewRequest(http.MethodGet, "https://example.com/path", nil)
 
 	const calls = 1000
 	for i := 0; i < calls; i++ {
-		if got := s.handleAskMode(req, nil, nil); got != FilterActionAllow {
+		if got, _ := s.handleAskMode(req, nil, nil, nil); got != FilterActionAllow {
 			t.Fatalf("call %d: got %q, want allow", i, got)
 		}
 	}
@@ -1386,5 +1383,490 @@ func TestHandleAskMode_RequestIDsAreRandom(t *testing.T) {
 			t.Fatalf("request id %q issued twice", id)
 		}
 		seen[id] = struct{}{}
+	}
+}
+
+// startAskProxy starts a proxy that asks about every request.
+func startAskProxy(t *testing.T, injectors []CredentialInjector) *Server {
+	t.Helper()
+	cfg := newTestConfig(shortTempDir(t), 0)
+	cfg.MITM = false
+	cfg.Filter = &FilterConfig{DefaultAction: FilterActionAsk}
+	cfg.CredentialInjectors = injectors
+	return startProxy(t, cfg)
+}
+
+func startProxy(t *testing.T, cfg *Config) *Server {
+	t.Helper()
+	srv, err := NewServer(cfg)
+	if err != nil {
+		t.Fatalf("NewServer failed: %v", err)
+	}
+	if err := srv.Start(); err != nil {
+		t.Fatalf("Start failed: %v", err)
+	}
+	t.Cleanup(func() { _ = srv.Stop() })
+	return srv
+}
+
+// An ask request goes to every client on the ask socket. An injected credential
+// is the host's and must not be in it, whichever header carries it.
+func TestServer_AskRequestCarriesNoInjectedCredential(t *testing.T) {
+	const secret = "injected-secret-4711"
+	for _, header := range []string{"User-Agent", "Content-Type", "Authorization"} {
+		t.Run(header, func(t *testing.T) {
+			upstream := make(chan string, 1)
+			ts := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				upstream <- r.Header.Get(header)
+			}))
+			defer ts.Close()
+			injectors, err := buildInjectors(t, map[string]any{"svc": map[string]any{
+				"enabled":      true,
+				"host":         "127.0.0.1",
+				"header":       header,
+				"value_format": "v {token}",
+				"overwrite":    true,
+				"source":       map[string]any{"value": secret},
+			}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			srv := startAskProxy(t, injectors)
+			monitor := dialPeer(t, srv.askServer, AskRoleMonitor)
+
+			req, err := http.NewRequest(http.MethodPost, ts.URL+"/path", strings.NewReader("body"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set(header, "from the sandbox")
+			client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(testProxyURL(srv)), DisableKeepAlives: true}, Timeout: 10 * time.Second}
+			done := make(chan error, 1)
+			go func() {
+				resp, err := client.Do(req)
+				if err == nil {
+					err = resp.Body.Close()
+					// Any other status comes from the proxy, and then nothing
+					// was sent on upstream.
+					if resp.StatusCode != http.StatusOK {
+						err = fmt.Errorf("status %d, want 200 from upstream", resp.StatusCode)
+					}
+				}
+				done <- err
+			}()
+
+			_ = monitor.conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			var raw json.RawMessage
+			if err := monitor.dec.Decode(&raw); err != nil {
+				t.Fatalf("no ask request: %v", err)
+			}
+			if strings.Contains(string(raw), secret) {
+				t.Errorf("the ask request carries the injected credential: %s", raw)
+			}
+			var asked AskRequest
+			if err := json.Unmarshal(raw, &asked); err != nil {
+				t.Fatal(err)
+			}
+			want := "from the sandbox"
+			if header == "Authorization" {
+				want = "[REDACTED]"
+			}
+			if got := asked.Headers[header]; got != want {
+				t.Errorf("%s in the ask request = %q, want %q", header, got, want)
+			}
+
+			monitor.answer(t, asked.ID, FilterActionAllow, false)
+			if err := <-done; err != nil {
+				t.Fatalf("request through the proxy: %v", err)
+			}
+			if got := <-upstream; got != "v "+secret {
+				t.Errorf("%s upstream = %q, want the injected credential", header, got)
+			}
+		})
+	}
+}
+
+// The requests that a shutdown cancels are recorded like any other that nobody
+// answered: the loggers close after their handlers are done with them.
+func TestServerStop_RecordsTheRequestsItCancels(t *testing.T) {
+	const requests = 50
+	srv := startAskProxy(t, nil)
+	dialPeer(t, srv.askServer, AskRoleObserver)
+
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(testProxyURL(srv)), DisableKeepAlives: true}, Timeout: 20 * time.Second}
+	var wg sync.WaitGroup
+	defer wg.Wait()
+	for i := range requests {
+		wg.Go(func() {
+			if resp, err := client.Get(fmt.Sprintf("http://example.invalid/%d", i)); err == nil {
+				_ = resp.Body.Close()
+			}
+		})
+	}
+	waitForPending(t, srv.askServer, requests)
+
+	if err := srv.Stop(); err != nil {
+		t.Fatalf("Stop failed: %v", err)
+	}
+	if got := strings.Count(readActiveLogFile(t, srv.config.LogDir), "unanswered: proxy is shutting down"); got != requests {
+		t.Errorf("%d cancelled requests in the request log, want %d", got, requests)
+	}
+	if got := strings.Count(readInternalLog(t, srv), "proxy is shutting down (rejected)"); got != requests {
+		t.Errorf("%d cancelled requests in the internal log, want %d", got, requests)
+	}
+}
+
+// heldBody is a request body that reports its first read and sends nothing until
+// release is closed.
+type heldBody struct {
+	reading chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *heldBody) Read([]byte) (int, error) {
+	b.once.Do(func() { close(b.reading) })
+	<-b.release
+	return 0, io.EOF
+}
+
+// A request whose body still arrives when the proxy stops is refused after
+// that. Its log entry must not come after the loggers closed.
+func TestServerStop_RecordsARequestThatStillSendsItsBody(t *testing.T) {
+	srv := startAskProxy(t, nil)
+	dialPeer(t, srv.askServer, AskRoleObserver)
+
+	body := &heldBody{reading: make(chan struct{}), release: make(chan struct{})}
+	req := httptest.NewRequest(http.MethodPost, "http://example.invalid/slow", body)
+	req.SetBasicAuth(testProxyURL(srv).User.Username(), testAuthToken)
+	req.Header.Set("Proxy-Authorization", req.Header.Get("Authorization"))
+	handled := make(chan struct{})
+	go func() {
+		defer close(handled)
+		srv.proxy.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	select {
+	case <-body.reading:
+	case <-handled:
+		t.Fatal("the request was answered before its body was read")
+	case <-time.After(5 * time.Second):
+		t.Fatal("the proxy did not read the request body")
+	}
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- srv.Stop() }()
+	// Stop has nothing to wait for when it does not know of the request.
+	var stopErr error
+	early := false
+	select {
+	case stopErr = <-stopped:
+		early = true
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(body.release)
+	<-handled
+	if !early {
+		stopErr = <-stopped
+	}
+	if stopErr != nil {
+		t.Fatalf("Stop failed: %v", stopErr)
+	}
+
+	if got := readActiveLogFile(t, srv.config.LogDir); !strings.Contains(got, "unanswered: proxy is shutting down") {
+		t.Errorf("request log = %q, want the refused request", got)
+	}
+	if got := srv.RequestCount(); got != 1 {
+		t.Errorf("RequestCount = %d, want 1", got)
+	}
+}
+
+// A connection that is kept alive outlives Stop. A request on it is refused and
+// not counted: session.end already reported the count, and the logs are closed.
+func TestServerStop_RefusesALaterRequest(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+	cfg := newTestConfig(shortTempDir(t), 0)
+	cfg.MITM = false
+	cfg.Filter = &FilterConfig{DefaultAction: FilterActionBlock, Rules: []FilterRule{{Pattern: "127.0.0.1", Action: FilterActionAllow}}}
+	srv := startProxy(t, cfg)
+
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(testProxyURL(srv))}, Timeout: 10 * time.Second}
+	defer client.CloseIdleConnections()
+	get := func(target string) int {
+		t.Helper()
+		resp, err := client.Get(target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		if _, err := io.Copy(io.Discard, resp.Body); err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode
+	}
+
+	if got := get("http://blocked.invalid/"); got != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", got)
+	}
+	if err := srv.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"http://blocked.invalid/", ts.URL} {
+		if got := get(target); got != http.StatusForbidden {
+			t.Errorf("status of %s after Stop = %d, want 403", target, got)
+		}
+	}
+	if resp := srv.filterConnect("127.0.0.1:443"); resp == nil {
+		t.Error("a CONNECT after Stop was accepted")
+	}
+	if got := srv.RequestCount(); got != 1 {
+		t.Errorf("RequestCount = %d, want 1", got)
+	}
+}
+
+func readInternalLog(t *testing.T, srv *Server) string {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(srv.config.InternalLogDir, ProxyLogPrefix+"*"+ProxyLogSuffix))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var text strings.Builder
+	for _, f := range files {
+		data, err := os.ReadFile(f)
+		if err != nil {
+			t.Fatal(err)
+		}
+		text.Write(data)
+	}
+	return text.String()
+}
+
+// entryText keeps what a remote log receiver is sent.
+type entryText struct{ syncBuffer }
+
+func (w *entryText) Write(e *logging.Entry) error {
+	_, err := fmt.Fprintf(&w.syncBuffer, "%+v\n", *e)
+	return err
+}
+
+func (w *entryText) Close() error { return nil }
+
+// The filter refuses a request before the redaction scan gets to it. Its log
+// entries must still not hold what a redaction rule matches.
+func TestServer_RefusedRequestIsLoggedRedacted(t *testing.T) {
+	const secret = "refused-secret-0815"
+	for _, action := range []FilterAction{FilterActionBlock, FilterActionAsk} {
+		t.Run(string(action), func(t *testing.T) {
+			t.Setenv("DEVSANDBOX_DEBUG", "1")
+			remote := &entryText{}
+			cfg := newTestConfig(shortTempDir(t), 0)
+			cfg.MITM = false
+			cfg.Filter = &FilterConfig{DefaultAction: action}
+			cfg.Redaction = &RedactionConfig{Enabled: new(true), Rules: []RedactionRule{
+				{Name: "key", Action: RedactionActionRedact, Source: &RedactionSource{Value: secret}},
+			}}
+			cfg.Dispatcher = logging.NewDispatcher()
+			cfg.Dispatcher.AddWriter(remote)
+			srv := startProxy(t, cfg)
+
+			req, err := http.NewRequest(http.MethodPost, "http://example.invalid/reset/"+secret+"?key="+secret, strings.NewReader("body "+secret))
+			if err != nil {
+				t.Fatal(err)
+			}
+			req.Header.Set("X-Note", secret)
+			client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(testProxyURL(srv)), DisableKeepAlives: true}, Timeout: 10 * time.Second}
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusForbidden {
+				t.Fatalf("status = %d, want 403", resp.StatusCode)
+			}
+			if err := srv.Stop(); err != nil {
+				t.Fatal(err)
+			}
+
+			var entry RequestLog
+			if err := json.Unmarshal([]byte(readActiveLogFile(t, cfg.LogDir)), &entry); err != nil {
+				t.Fatalf("request log: %v", err)
+			}
+			for what, got := range map[string]string{
+				"url":    entry.URL,
+				"header": strings.Join(entry.RequestHeaders["X-Note"], ","),
+				"body":   string(entry.RequestBody),
+				"remote": remote.String(),
+			} {
+				if strings.Contains(got, secret) || !strings.Contains(got, "[REDACTED:key]") {
+					t.Errorf("%s in the log = %q, want the secret redacted", what, got)
+				}
+			}
+			internal := readInternalLog(t, srv)
+			if strings.Contains(internal, secret) {
+				t.Errorf("the internal log holds the secret: %s", internal)
+			}
+			if action == FilterActionAsk && !strings.Contains(internal, "UNANSWERED: POST http://example.invalid/reset/[REDACTED:key]?key=[REDACTED:key]") {
+				t.Errorf("internal log = %q, want the unanswered request", internal)
+			}
+			if !strings.Contains(remote.String(), "path:/reset/[REDACTED:key]") {
+				t.Errorf("remote = %q, want the filter decision with the redacted path", remote.String())
+			}
+		})
+	}
+}
+
+// The event of an allowed request goes out before the redaction scan too.
+func TestServer_AllowedDecisionIsLoggedRedacted(t *testing.T) {
+	const secret = "allowed-secret-0815"
+	t.Setenv("DEVSANDBOX_DEBUG", "1")
+	remote := &entryText{}
+	cfg := newTestConfig(shortTempDir(t), 0)
+	cfg.MITM = false
+	cfg.Filter = &FilterConfig{DefaultAction: FilterActionAllow}
+	cfg.LogFilterDecisions = true
+	cfg.Redaction = &RedactionConfig{Enabled: new(true), Rules: []RedactionRule{
+		{Name: "key", Action: RedactionActionBlock, Source: &RedactionSource{Value: secret}},
+	}}
+	cfg.Dispatcher = logging.NewDispatcher()
+	cfg.Dispatcher.AddWriter(remote)
+	srv := startProxy(t, cfg)
+
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(testProxyURL(srv)), DisableKeepAlives: true}, Timeout: 10 * time.Second}
+	resp, err := client.Get("http://example.invalid/reset/" + secret)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if err := srv.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	if got := remote.String(); strings.Contains(got, secret) || !strings.Contains(got, "path:/reset/[REDACTED:key] rule_action:allow") {
+		t.Errorf("remote = %q, want the filter decision with the redacted path", got)
+	}
+	if got := readInternalLog(t, srv); strings.Contains(got, secret) || !strings.Contains(got, "DEBUG request: GET example.invalid/reset/[REDACTED:key]") {
+		t.Errorf("internal log = %q, want the redacted debug line", got)
+	}
+}
+
+// log_skip keeps a request out of every log, also one that nobody answered.
+func TestServer_UnansweredRequestHonorsLogSkip(t *testing.T) {
+	cfg := newTestConfig(shortTempDir(t), 0)
+	cfg.MITM = false
+	cfg.Filter = &FilterConfig{DefaultAction: FilterActionAsk}
+	cfg.LogSkip = &LogSkipConfig{Rules: []LogSkipRule{{Pattern: "skipped.invalid"}}}
+	srv := startProxy(t, cfg)
+
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(testProxyURL(srv)), DisableKeepAlives: true}, Timeout: 10 * time.Second}
+	for _, host := range []string{"skipped.invalid", "logged.invalid"} {
+		resp, err := client.Get("http://" + host + "/")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+	}
+	if err := srv.Stop(); err != nil {
+		t.Fatal(err)
+	}
+	internal := readInternalLog(t, srv)
+	if strings.Contains(internal, "skipped.invalid") || !strings.Contains(internal, "UNANSWERED: GET http://logged.invalid/") {
+		t.Errorf("internal log = %q, want only the request to logged.invalid", internal)
+	}
+}
+
+// The line that records an unanswered request names why nobody answered, with
+// the window that was configured and not a fixed one.
+func TestApplyFilterDecision_UnansweredReasons(t *testing.T) {
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, askServer *AskServer)
+		want  string
+	}{
+		{
+			name:  "no client",
+			setup: func(*testing.T, *AskServer) {},
+			want:  "no monitor connected",
+		},
+		{
+			name:  "window passes",
+			setup: func(t *testing.T, askServer *AskServer) { dialPeer(t, askServer, AskRoleObserver) },
+			want:  "request timed out (200ms) waiting for user response",
+		},
+		{
+			name:  "proxy closing",
+			setup: func(_ *testing.T, askServer *AskServer) { _ = askServer.Close() },
+			want:  "proxy is shutting down",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			askServer := newTestAskServer(t, shortTempDir(t), discardLogger())
+			tc.setup(t, askServer)
+
+			logBuf := &syncBuffer{}
+			proxy := goproxy.NewProxyHttpServer()
+			proxy.Logger = log.New(logBuf, "", 0)
+			s := &Server{
+				proxy:    proxy,
+				askQueue: NewAskQueue(askServer, nil, 200*time.Millisecond),
+			}
+			req := httptest.NewRequest(http.MethodGet, "https://example.com/path", nil)
+			entry := &RequestLog{}
+			resp := s.applyFilterDecision(req, entry, nil, nil, FilterDecision{Action: FilterActionAsk})
+			if resp == nil {
+				t.Fatal("an unanswered request was allowed")
+			}
+			body, err := io.ReadAll(resp.Body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := "unanswered: " + tc.want; entry.FilterReason != want || entry.FilterAction != string(FilterActionBlock) {
+				t.Errorf("log entry = %q, %q, want block, %q", entry.FilterAction, entry.FilterReason, want)
+			}
+			if !strings.Contains(string(body), tc.want) || strings.Contains(string(body), "by user") {
+				t.Errorf("response = %q, want the reason %q and no user decision", body, tc.want)
+			}
+			if !strings.Contains(logBuf.String(), "UNANSWERED: ") || !strings.Contains(logBuf.String(), tc.want) {
+				t.Errorf("log = %q, want an UNANSWERED line with %q", logBuf.String(), tc.want)
+			}
+		})
+	}
+}
+
+// The person who approves a request must see that its body goes on after the
+// preview, also when the request logger captured less than the preview holds.
+func TestHandleAskMode_BodyPreviewMarksWhatIsMissing(t *testing.T) {
+	cases := []struct {
+		name      string
+		body      string
+		truncated bool
+		want      string
+	}{
+		{name: "whole body", body: "abc", want: "abc"},
+		{name: "exactly the preview", body: strings.Repeat("x", 200), want: strings.Repeat("x", 200)},
+		{name: "longer than the preview", body: strings.Repeat("x", 201), want: strings.Repeat("x", 200) + "..."},
+		{name: "cut by the capture limit", body: "abc", truncated: true, want: "abc..."},
+		{name: "not captured at all", truncated: true, want: "..."},
+		{name: "no body", want: ""},
+	}
+
+	askServer := newTestAskServer(t, shortTempDir(t), discardLogger())
+	bodies := make(chan string, 1)
+	startMonitor(t, askServer, func(req AskRequest) AskResponse {
+		bodies <- req.Body
+		return allowAll(req)
+	})
+	s := &Server{proxy: goproxy.NewProxyHttpServer(), askQueue: NewAskQueue(askServer, nil, 5*time.Second)}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "https://example.com/path", nil)
+			resp := s.applyFilterDecision(req, &RequestLog{RequestBodyTruncated: tc.truncated}, []byte(tc.body), nil, FilterDecision{Action: FilterActionAsk})
+			if resp != nil {
+				t.Fatalf("the request was refused with status %d, want the monitor to allow it", resp.StatusCode)
+			}
+			// The monitor sends the body before it answers.
+			if got := <-bodies; got != tc.want {
+				t.Errorf("preview = %q, want %q", got, tc.want)
+			}
+		})
 	}
 }

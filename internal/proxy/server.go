@@ -59,7 +59,12 @@ type Server struct {
 	wg                  sync.WaitGroup
 	mu                  sync.Mutex
 	running             bool
-	debug               bool // DEVSANDBOX_DEBUG: log per-request lifecycle to the internal proxy log
+	// deciding is read-locked from the receipt of a request that the filter
+	// evaluates until the log entry of a refusal is written. Stop takes it to
+	// close the loggers, so the requests it cancels are still recorded.
+	deciding sync.RWMutex
+	stopped  bool // guarded by deciding: the loggers are closed
+	debug    bool // DEVSANDBOX_DEBUG: log per-request lifecycle to the internal proxy log
 }
 
 // RequestCount returns the count of non-skipped requests handled by this
@@ -268,7 +273,7 @@ func NewServer(cfg *Config) (*Server, error) {
 	var askServer *AskServer
 	var askQueue *AskQueue
 	if cfg.Filter.IsEnabled() && cfg.Filter.usesAskAction() {
-		askServer, err = NewAskServer(cfg.SandboxBase, proxy.Logger)
+		askServer, err = NewAskServer(cfg.SandboxBase, cfg.AskSession, proxy.Logger)
 		if err != nil {
 			_ = proxyLogger.Close()
 			_ = reqLogger.Close()
@@ -276,7 +281,7 @@ func NewServer(cfg *Config) (*Server, error) {
 		}
 
 		timeout := time.Duration(cfg.Filter.GetAskTimeout()) * time.Second
-		askQueue = NewAskQueue(askServer, filterEngine, timeout, proxy.Logger)
+		askQueue = NewAskQueue(askServer, filterEngine, timeout)
 	}
 
 	s := &Server{
@@ -445,12 +450,19 @@ func connectRequest(hostport string) *http.Request {
 // deduped to one per host per session and so cannot show a per-connection
 // decision.
 func (s *Server) filterConnect(hostport string) *http.Response {
+	s.deciding.RLock()
+	defer s.deciding.RUnlock()
+
 	req := connectRequest(hostport)
+	if s.stopped {
+		return BlockResponse(req, "proxy is shutting down")
+	}
 	entry, _ := s.reqLogger.LogRequest(req)
 
 	var resp *http.Response
 	if s.filterEngine != nil && s.filterEngine.IsEnabled() {
-		resp = s.applyFilterDecision(req, entry, nil, s.filterEngine.MatchHost(hostport))
+		decision := s.filterEngine.MatchHost(hostport)
+		resp = s.applyFilterDecision(req, entry, nil, s.redactForLog(req, nil, decision), decision)
 	}
 
 	if entry != nil {
@@ -462,13 +474,94 @@ func (s *Server) filterConnect(hostport string) *http.Response {
 	return resp
 }
 
+// receiveRequest captures a request for the log and evaluates it against the
+// filter. It returns the response to refuse the request with, whose log entry
+// it has written, and nil when the request may proceed. A request that comes
+// after Stop is refused without an entry.
+func (s *Server) receiveRequest(req *http.Request) (entry *RequestLog, reqBody []byte, resp *http.Response) {
+	filtering := s.filterEngine != nil && s.filterEngine.IsEnabled()
+	if filtering {
+		// Before the capture, which can wait for a slow body: a Stop in that
+		// time has to leave the loggers open for the refusal. The capture
+		// timeout bounds how long Stop waits.
+		s.deciding.RLock()
+		defer s.deciding.RUnlock()
+		// A connection that is kept alive outlives Stop.
+		if s.stopped {
+			return nil, nil, BlockResponse(req, "proxy is shutting down")
+		}
+	}
+
+	// Capture request for logging (before credential injection to avoid logging tokens)
+	entry, reqBody = s.reqLogger.LogRequest(req)
+
+	// goproxy can dispatch HTTPS requests with a nil URL when its own
+	// url.Parse fallback fails. Every downstream step here (credential
+	// injection, filtering, redaction, ask mode) dereferences req.URL,
+	// so we reject with 403 rather than panic.
+	// https://github.com/elazarl/goproxy/blob/v1.8.3/https.go#L272-L274
+	if req.URL == nil {
+		resp = BlockResponse(req, "malformed request: missing URL")
+		if entry != nil {
+			entry.FilterAction = string(FilterActionBlock)
+			entry.FilterReason = "malformed request: missing URL"
+			s.reqLogger.LogResponse(entry, resp, entry.Timestamp)
+			_ = s.reqLogger.Log(entry)
+		}
+		return entry, reqBody, resp
+	}
+
+	decision := FilterDecision{Action: FilterActionAllow}
+	if filtering {
+		decision = s.filterEngine.Match(req)
+	}
+	redacted := s.redactForLog(req, reqBody, decision)
+	if s.debug {
+		s.debugf("request: %s %s%s", req.Method, req.URL.Host, loggedPath(req.URL, redacted))
+	}
+
+	if !filtering {
+		return entry, reqBody, nil
+	}
+	resp = s.applyFilterDecision(req, entry, reqBody, redacted, decision)
+	if resp != nil && entry != nil {
+		if redacted != nil {
+			entry.URL = redacted.URL
+			entry.RequestHeaders, entry.RequestHeadersTruncated = captureHeaders(redacted.Headers)
+			body, cut := s.reqLogger.CaptureBody(redacted.Body)
+			entry.RequestBody, entry.RequestBodyTruncated = body, cut || entry.RequestBodyTruncated
+		}
+		s.reqLogger.LogResponse(entry, resp, entry.Timestamp)
+		_ = s.reqLogger.Log(entry)
+	}
+	return entry, reqBody, resp
+}
+
+// redactForLog returns req as a log may hold it, or nil when no redaction rule
+// changes it. It is for what is logged before the redaction scan: the filter
+// decision, a refusal and the debug line. A plain allow logs none of them.
+func (s *Server) redactForLog(req *http.Request, body []byte, decision FilterDecision) *RedactionResult {
+	if s.redactionEngine == nil || !s.redactionEngine.IsEnabled() {
+		return nil
+	}
+	if decision.Action == FilterActionAllow && !s.config.LogFilterDecisions && !s.debug {
+		return nil
+	}
+	result := s.redactionEngine.Scan(req, body)
+	if !result.Matched || result.Action == RedactionActionLog {
+		return nil
+	}
+	return result
+}
+
 // applyFilterDecision records a filter decision on the log entry and resolves
 // ask mode, returning the response to send when the request must be refused
 // and nil when it may proceed. Shared by the plain-HTTP handler and the
 // transparent-mode CONNECT handler so the two cannot drift in how a decision
-// is applied; they differ only in how the decision is reached.
-func (s *Server) applyFilterDecision(req *http.Request, entry *RequestLog, reqBody []byte, decision FilterDecision) *http.Response {
-	s.emitFilterDecision(req, decision)
+// is applied; they differ only in how the decision is reached. redacted is the
+// redactForLog result for req.
+func (s *Server) applyFilterDecision(req *http.Request, entry *RequestLog, reqBody []byte, redacted *RedactionResult, decision FilterDecision) *http.Response {
+	s.emitFilterDecision(req, redacted, decision)
 
 	if entry != nil {
 		entry.FilterAction = string(decision.Action)
@@ -487,12 +580,18 @@ func (s *Server) applyFilterDecision(req *http.Request, entry *RequestLog, reqBo
 			}
 			return nil
 		}
-		if s.handleAskMode(req, entry, reqBody) == FilterActionBlock {
+		action, unanswered := s.handleAskMode(req, entry, reqBody, redacted)
+		if action == FilterActionBlock {
+			logReason, reason := "blocked by user decision", "blocked by user"
+			if unanswered != "" {
+				logReason = "unanswered: " + unanswered
+				reason = logReason
+			}
 			if entry != nil {
 				entry.FilterAction = string(FilterActionBlock)
-				entry.FilterReason = "blocked by user decision"
+				entry.FilterReason = logReason
 			}
-			return BlockResponse(req, "blocked by user")
+			return BlockResponse(req, reason)
 		}
 		// User allowed - continue with request
 		if entry != nil {
@@ -535,50 +634,23 @@ func (s *Server) setupLogging() {
 		// log, the ask prompt and the redaction scan as well.
 		req.Header.Del("Proxy-Authorization")
 
-		// Capture request for logging (before credential injection to avoid logging tokens)
-		entry, reqBody := s.reqLogger.LogRequest(req)
+		entry, reqBody, resp := s.receiveRequest(req)
 		ctx.UserData = entry
-
-		// goproxy can dispatch HTTPS requests with a nil URL when its own
-		// url.Parse fallback fails. Every downstream step here (credential
-		// injection, filtering, redaction, ask mode) dereferences req.URL,
-		// so we reject with 403 rather than panic.
-		// https://github.com/elazarl/goproxy/blob/v1.8.3/https.go#L272-L274
-		if req.URL == nil {
-			resp := BlockResponse(req, "malformed request: missing URL")
-			if entry != nil {
-				entry.FilterAction = string(FilterActionBlock)
-				entry.FilterReason = "malformed request: missing URL"
-				s.reqLogger.LogResponse(entry, resp, entry.Timestamp)
-				_ = s.reqLogger.Log(entry)
-			}
+		if resp != nil {
 			finalizeEntry(ctx)
 			return nil, resp
 		}
 
-		if s.debug {
-			s.debugf("request: %s %s%s", req.Method, req.URL.Host, req.URL.Path)
-		}
-
-		// Inject credentials for matching domains
+		// Inject credentials for matching domains. After the filter, because
+		// ask mode sends the request to every client on the ask socket: with
+		// nothing injected yet, no header an injector is configured to write
+		// can leak there.
 		for _, injector := range s.credentialInjectors {
 			if injector.Match(req) {
 				if injector.Inject(req) {
 					s.emitCredentialInjected(NormalizeHost(RequestHost(req)), injector.Name(), injector.Header())
 				}
 				break // first match wins
-			}
-		}
-
-		// Apply filter rules if configured
-		if s.filterEngine != nil && s.filterEngine.IsEnabled() {
-			if resp := s.applyFilterDecision(req, entry, reqBody, s.filterEngine.Match(req)); resp != nil {
-				if entry != nil {
-					s.reqLogger.LogResponse(entry, resp, entry.Timestamp)
-					_ = s.reqLogger.Log(entry)
-				}
-				finalizeEntry(ctx)
-				return nil, resp
 			}
 		}
 
@@ -840,6 +912,10 @@ func (s *Server) Stop() error {
 		_ = s.askServer.Close()
 	}
 
+	s.deciding.Lock()
+	defer s.deciding.Unlock()
+	s.stopped = true
+
 	// Close loggers to flush remaining data
 	if s.reqLogger != nil {
 		_ = s.reqLogger.Close()
@@ -860,8 +936,9 @@ func newAskRequestID() string {
 }
 
 // handleAskMode prompts the user for a decision on the request.
-// Returns the filter action and logs unanswered requests to internal logs.
-func (s *Server) handleAskMode(req *http.Request, entry *RequestLog, reqBody []byte) FilterAction {
+// Returns the filter action and, for a request nobody answered, the reason.
+// Logs unanswered requests to internal logs.
+func (s *Server) handleAskMode(req *http.Request, entry *RequestLog, reqBody []byte, redacted *RedactionResult) (action FilterAction, unanswered string) {
 	// Build ask request
 	askReq := &AskRequest{
 		ID:     newAskRequestID(),
@@ -890,13 +967,16 @@ func (s *Server) handleAskMode(req *http.Request, entry *RequestLog, reqBody []b
 		}
 	}
 
-	// Add body preview (first 200 bytes)
-	if len(reqBody) > 0 {
-		preview := string(reqBody)
-		if len(preview) > 200 {
-			preview = preview[:200] + "..."
-		}
-		askReq.Body = preview
+	// Add body preview (first 200 bytes). reqBody can hold less than that of a
+	// longer body: the request logger bounds it in size and time.
+	more := entry != nil && entry.RequestBodyTruncated
+	askReq.Body = string(reqBody)
+	if len(askReq.Body) > 200 {
+		askReq.Body = askReq.Body[:200]
+		more = true
+	}
+	if more {
+		askReq.Body += "..."
 	}
 
 	// Request approval from user
@@ -907,28 +987,26 @@ func (s *Server) handleAskMode(req *http.Request, entry *RequestLog, reqBody []b
 		if errors.Is(err, ErrNoMonitor) {
 			reason = "no monitor connected"
 		} else if errors.Is(err, ErrTimeout) {
-			reason = "request timed out (30s) waiting for user response"
+			reason = fmt.Sprintf("request timed out (%s) waiting for user response", s.askQueue.timeout)
+		} else if errors.Is(err, ErrAskClosed) {
+			reason = "proxy is shutting down"
 		} else {
 			reason = err.Error()
 		}
 
-		// Log to internal proxy logs
-		s.proxy.Logger.Printf("UNANSWERED: %s %s - %s (rejected)", req.Method, req.URL.String(), reason)
-
-		// Update entry with rejection reason
-		if entry != nil {
-			entry.FilterReason = fmt.Sprintf("unanswered: %s", reason)
+		// Log to internal proxy logs, unless a log_skip rule matches
+		if entry == nil || !entry.skipped {
+			logURL := req.URL.String()
+			if redacted != nil {
+				logURL = redacted.URL
+			}
+			s.proxy.Logger.Printf("UNANSWERED: %s %s - %s (rejected)", req.Method, logURL, reason)
 		}
 
-		return FilterActionBlock
+		return FilterActionBlock, reason
 	}
 
-	return action
-}
-
-// AskServer returns the ask server if ask mode is enabled.
-func (s *Server) AskServer() *AskServer {
-	return s.askServer
+	return action, ""
 }
 
 func (s *Server) Addr() string {

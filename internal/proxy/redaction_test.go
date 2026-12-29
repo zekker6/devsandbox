@@ -422,6 +422,30 @@ func TestRedactionEngine_Scan_RedactsEveryRuleOfAName(t *testing.T) {
 	}
 }
 
+// A pattern that consumes the character around a secret misses the neighbor of a
+// match in one pass. The rule is applied once for each place it matched, and the
+// later pass replaces the neighbor.
+func TestRedactionEngine_Scan_RedactsNeighborsOfARuleThatMatchedTwice(t *testing.T) {
+	engine, err := NewRedactionEngine(&RedactionConfig{
+		Enabled: new(true),
+		Rules:   []RedactionRule{{Name: "token", Action: RedactionActionRedact, Pattern: `(^|\W)sk-[0-9]+(\W|$)`}},
+	}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequest("POST", "https://example.com/", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("X-Key", "sk-333")
+	result := engine.Scan(req, []byte("sk-111 sk-222"))
+	for where, got := range map[string]string{"body": string(result.Body), "header": strings.Join(result.Headers["X-Key"], "")} {
+		if got == "" || strings.Contains(got, "sk-") {
+			t.Errorf("%s = %q, want every secret replaced", where, got)
+		}
+	}
+}
+
 func TestRedactionEngine_Scan_MixedActions_AllSecretsRedacted(t *testing.T) {
 	logSecret := "log-only-secret-456"
 	redactSecret := "redact-this-secret-789"

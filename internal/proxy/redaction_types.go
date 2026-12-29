@@ -166,6 +166,9 @@ type RedactionResult struct {
 	Headers map[string][]string
 	// URL is the redacted URL (set when Action is redact or block).
 	URL string
+	// Path is the redacted path of the URL, unescaped and only for logs (set
+	// when Action is redact or block).
+	Path string
 }
 
 // RedactionMatch represents a single rule match.

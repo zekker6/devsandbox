@@ -1,12 +1,18 @@
 package main
 
 import (
+	"errors"
+	"os"
+	"strconv"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/spf13/cobra"
 
 	"devsandbox/internal/config"
 	"devsandbox/internal/proxy"
+	"devsandbox/internal/session"
 )
 
 func TestWorktreeFlagsRegistered(t *testing.T) {
@@ -62,4 +68,83 @@ func TestBuildLogSkipConfig(t *testing.T) {
 			t.Errorf("rule[2] mismatch: %+v", got.Rules[2])
 		}
 	})
+}
+
+func TestResolveSessionName(t *testing.T) {
+	storeIn := func(dir string) func() (*session.Store, error) {
+		return func() (*session.Store, error) { return session.NewStore(dir), nil }
+	}
+	noStore := func() (*session.Store, error) { return nil, errors.New("no home") }
+
+	t.Run("flag name wins", func(t *testing.T) {
+		if got := resolveSessionName("mine", "/work/proj", storeIn(t.TempDir())); got != "mine" {
+			t.Errorf("name = %q, want %q", got, "mine")
+		}
+	})
+
+	t.Run("auto name when unset", func(t *testing.T) {
+		if got := resolveSessionName("", "/work/proj", storeIn(t.TempDir())); got != "proj" {
+			t.Errorf("name = %q, want %q", got, "proj")
+		}
+	})
+
+	t.Run("auto name avoids a live session", func(t *testing.T) {
+		dir := t.TempDir()
+		live := &session.Session{Name: "proj", PID: os.Getpid(), StartedAt: time.Now(), WorkDir: "/work/proj"}
+		if err := session.NewStore(dir).Register(live); err != nil {
+			t.Fatalf("Register: %v", err)
+		}
+		if got := resolveSessionName("", "/work/proj", storeIn(dir)); got != "proj-2" {
+			t.Errorf("name = %q, want %q", got, "proj-2")
+		}
+	})
+
+	t.Run("store failure keeps the name unset", func(t *testing.T) {
+		if got := resolveSessionName("", "/work/proj", noStore); got != "" {
+			t.Errorf("name = %q, want empty", got)
+		}
+		if got := resolveSessionName("mine", "/work/proj", noStore); got != "mine" {
+			t.Errorf("name = %q, want %q", got, "mine")
+		}
+	})
+}
+
+func TestAskModeHint_NamesTheConfiguredTimeout(t *testing.T) {
+	for timeout, want := range map[int]string{0: "within 30s", 300: "within 300s"} {
+		if got := askModeHint(&proxy.FilterConfig{AskTimeout: timeout}); !strings.Contains(got, want) {
+			t.Errorf("ask_timeout %d: hint = %q, want %q", timeout, got, want)
+		}
+	}
+}
+
+func TestBuildAskSession(t *testing.T) {
+	const root = "/state/sandboxes/proj-0a1b2c3d"
+
+	tests := []struct {
+		name     string
+		session  string
+		pane     string
+		wantName string
+	}{
+		{name: "resolved name", session: "proj-2", wantName: "proj-2"},
+		{name: "store unavailable falls back to the sandbox directory", session: "", wantName: "proj-0a1b2c3d"},
+		{name: "pane from the host environment", session: "proj", pane: "w1F:p1C", wantName: "proj"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Setenv("HERDR_PANE_ID", tt.pane)
+
+			got := buildAskSession(tt.session, root, "/work/proj")
+			want := proxy.AskSession{
+				ID:      "proj-0a1b2c3d:" + strconv.Itoa(os.Getpid()),
+				Name:    tt.wantName,
+				Project: "/work/proj",
+				PID:     os.Getpid(),
+				Pane:    tt.pane,
+			}
+			if got != want {
+				t.Errorf("buildAskSession = %+v, want %+v", got, want)
+			}
+		})
+	}
 }

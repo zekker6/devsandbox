@@ -2,9 +2,13 @@ package proxy
 
 import (
 	"bufio"
+	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -300,7 +304,7 @@ func readRequestLog(t *testing.T, srv *Server) []RequestLog {
 func askMonitor(t *testing.T, sandboxBase string, action FilterAction) net.Conn {
 	t.Helper()
 
-	conn, dec, enc := dialAsMonitor(t, AskSocketPath(sandboxBase))
+	conn, dec, enc := dialAsMonitor(t, testAskSocketPath(sandboxBase))
 	go serveAsMonitor(dec, enc, func(req AskRequest) AskResponse {
 		return AskResponse{ID: req.ID, Action: action, Remember: true}
 	})
@@ -403,6 +407,78 @@ func TestServerCONNECT_NoMITM_AskBlocked(t *testing.T) {
 	}
 }
 
+// In an intercepted tunnel the client names a host twice: in the CONNECT and in
+// each request inside it. The filter, the ask request and the decision cache
+// must all go by the one the proxy dials, or an approval for one host covers
+// another.
+func TestServerCONNECT_MITM_AskNamesTheHostThatIsDialed(t *testing.T) {
+	ts := httptest.NewTLSServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ts.Close()
+
+	cfg := newTestConfig(shortTempDir(t), 0)
+	cfg.Filter = &FilterConfig{DefaultAction: FilterActionAsk, AskTimeout: 5, CacheDecisions: new(true)}
+	srv := startProxy(t, cfg)
+	trustUpstreamCert(t, srv, ts)
+	dialed := make(chan string, 1)
+	srv.proxy.Tr.Proxy = nil
+	srv.proxy.Tr.DisableKeepAlives = true
+	srv.proxy.Tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		dialed <- addr
+		return (&net.Dialer{}).DialContext(ctx, network, ts.Listener.Addr().String())
+	}
+
+	asked := make(chan string, 1)
+	startMonitor(t, srv.askServer, func(req AskRequest) AskResponse {
+		asked <- req.Host
+		return AskResponse{ID: req.ID, Action: FilterActionAllow, Remember: true}
+	})
+
+	pool := x509.NewCertPool()
+	pool.AddCert(srv.CA().Certificate)
+
+	steps := []struct {
+		name, target, host string
+		wantAsked          string // empty when a kept decision answers
+		wantDialed         string
+	}{
+		{"another host than the tunnel", "/", "inner.example.com", "inner.example.com", "inner.example.com:443"},
+		{"the same host again", "/", "inner.example.com", "", "inner.example.com:443"},
+		{"the same host with its port", "/", "inner.example.com:443", "", "inner.example.com:443"},
+		{"the host of the tunnel", "/", "tunnel.example.com:443", "tunnel.example.com:443", "tunnel.example.com:443"},
+		{"an absolute target and an approved Host header", "https://absolute.example.com/", "inner.example.com", "absolute.example.com", "absolute.example.com:443"},
+	}
+	for _, step := range steps {
+		resp, conn := sendCONNECTWithHeaders(t, srv.Addr(), "tunnel.example.com:443", proxyAuthHeader(testAuthToken))
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: CONNECT status = %d, want 200", step.name, resp.StatusCode)
+		}
+		tunnel := tls.Client(conn, &tls.Config{RootCAs: pool, ServerName: "tunnel.example.com"})
+		if _, err := fmt.Fprintf(tunnel, "GET %s HTTP/1.1\r\nHost: %s\r\n\r\n", step.target, step.host); err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		inner, err := http.ReadResponse(bufio.NewReader(tunnel), nil)
+		if err != nil {
+			t.Fatalf("%s: %v", step.name, err)
+		}
+		_, _ = io.Copy(io.Discard, inner.Body)
+		_ = inner.Body.Close()
+		if inner.StatusCode != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200", step.name, inner.StatusCode)
+		}
+		gotAsked := ""
+		select {
+		case gotAsked = <-asked:
+		default:
+		}
+		if gotAsked != step.wantAsked {
+			t.Errorf("%s: asked about %q, want %q", step.name, gotAsked, step.wantAsked)
+		}
+		if got := <-dialed; got != step.wantDialed {
+			t.Errorf("%s: dialed %q, want %q", step.name, got, step.wantDialed)
+		}
+	}
+}
+
 // TestServerCONNECT_NoMITM_NoFilter asserts the tunnel still works, and is
 // still logged, when no filter is configured at all.
 func TestServerCONNECT_NoMITM_NoFilter(t *testing.T) {
@@ -500,7 +576,7 @@ func TestNewServer_AskServerNotBuiltWhenFilteringIsOff(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = srv.Stop() })
 
-	if srv.AskServer() != nil {
+	if srv.askServer != nil {
 		t.Error("ask server built for a filter config that does no filtering")
 	}
 }

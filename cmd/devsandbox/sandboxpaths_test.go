@@ -53,7 +53,7 @@ func TestProjectStateLookupsPreserveLegacyNames(t *testing.T) {
 			if cfg.SandboxRoot != want {
 				t.Errorf("launch root = %q, want %q", cfg.SandboxRoot, want)
 			}
-			if root, err := resolveSandboxBase(); err != nil || root != want {
+			if root, err := projectSandboxRoot(); err != nil || root != want {
 				t.Errorf("monitor root = %q, err=%v, want %q", root, err, want)
 			}
 			if logDir, err := resolveLogDir("", ""); err != nil || logDir != filepath.Join(want, "logs", "proxy") {

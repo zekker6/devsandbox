@@ -30,6 +30,7 @@ const testAuthToken = "0123456789abcdef0123456789abcdef0123456789abcdef012345678
 func newTestConfig(sandboxBase string, port int) *Config {
 	cfg := NewConfig(sandboxBase, port)
 	cfg.AuthToken = testAuthToken
+	cfg.AskSession = testAskSession()
 	return cfg
 }
 
@@ -398,7 +399,7 @@ func TestServerAuth_NoTokenInProxyRecords(t *testing.T) {
 		mu    sync.Mutex
 		asked []AskRequest
 	)
-	_, dec, enc := dialAsMonitor(t, AskSocketPath(base))
+	_, dec, enc := dialAsMonitor(t, testAskSocketPath(base))
 	go serveAsMonitor(dec, enc, func(req AskRequest) AskResponse {
 		mu.Lock()
 		asked = append(asked, req)

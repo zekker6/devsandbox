@@ -150,8 +150,8 @@ other selector (--keep, --older-than, --all) to orphaned sandboxes only.
 
 prune also reports every location devsandbox writes state to on the host -
 egress markers, session records, herdr pane records, the wrapper log,
-interrupted removals, orphaned shared temp directories, probe caches - and
-reclaims the ones
+interrupted removals, orphaned shared temp directories, probe caches, ask
+sockets - and reclaims the ones
 whose owner is gone, plus the shared temp directory of each sandbox that
 remains. Those sweeps run even when there is nothing to prune, and are not
 behind the confirmation prompt, which gates removing sandboxes only. --keep and
@@ -440,13 +440,13 @@ func markActive(sandboxes []*sandbox.Metadata) {
 // sandboxes of a user who set the key, and would name every one of them an
 // orphan to the shared-temp sweep.
 //
-// `sandboxes list`, `sandboxes prune`, `scratchpad list` and `scratchpad rm`
-// resolve their base here rather than through sandbox.SandboxBasePath. The two
-// scratchpad commands need it because the default base reported every
-// scratchpad as stateless, so both left its sandbox tree behind and skipped the
-// active-session guard that state gates. The other host-level commands -
-// `doctor`, `logs`, `overlay`, and the proxy and filter helpers - still read
-// the default base and so see nothing on a host that set the key. That is a
+// `sandboxes list`, `sandboxes prune`, `scratchpad list`, `scratchpad rm` and
+// `proxy monitor` resolve their base here rather than through
+// sandbox.SandboxBasePath. The two scratchpad commands need it because the
+// default base reported every scratchpad as stateless, so both left its sandbox
+// tree behind and skipped the active-session guard that state gates. The other
+// host-level commands - `doctor`, `logs`, `overlay`, and the filter helpers -
+// still read the default base and so see nothing on a host that set the key. That is a
 // pre-existing gap this function does not close; do not read the list above as
 // covering them.
 //

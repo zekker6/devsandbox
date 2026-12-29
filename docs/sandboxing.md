@@ -339,7 +339,7 @@ Sandbox data follows XDG conventions:
 │   ├── ca.key
 │   └── .lock                # Serializes CA creation across launches
 └── logs/
-    ├── proxy/               # HTTP request logs
+    ├── proxy/               # HTTP request logs, and .ask/ with one ask mode socket per session
     └── internal/            # Internal error logs
 ```
 
@@ -468,9 +468,10 @@ sweeps every location it writes on the host - the egress markers, session record
 records, probe caches and private bwrap argument files under `~/.local/state/devsandbox/`, the wrapper log, the sandbox trees a killed `--rm`
 teardown stranded, and the shared `$TMPDIR` directories under `~/.cache/devsandbox/tmp/` whose
 sandbox is gone - and then, for each sandbox that is left, the shared temp directory that sandbox
-still owns. Each location is reported with what it holds and how much it reclaimed; the locations
-bounded by their own writer, such as the proxy request logs and the internal error logs, are
-reported without being swept, and so are the small lock files of kept Docker containers.
+still owns and the [ask mode](proxy.md#ask-mode) sockets in `logs/proxy/.ask/` whose session is
+gone. Each location is reported with what it holds and how much it reclaimed; the locations bounded
+by their own writer, such as the proxy request logs and the internal error logs, are reported
+without being swept, and so are the small lock files of kept Docker containers.
 
 Those sweeps are not behind the confirmation prompt, which stays what it is: a gate on removing
 sandboxes. They delete only state whose owner is provably gone - a dead process id, a sandbox that

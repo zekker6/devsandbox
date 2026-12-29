@@ -1403,7 +1403,7 @@ Each event is dispatched through the same path with `event=<name>` set as a Fiel
 
 | Event | Level | Trigger | Payload |
 | --- | --- | --- | --- |
-| `proxy.filter.decision` | `info` (allow) / `warn` (block, ask) | Filter engine evaluates a request | `host`, `method`, `path` (path-only - query string stripped), `rule_action`, `rule_id`, `default_action_used` |
+| `proxy.filter.decision` | `info` (allow) / `warn` (block, ask) | Filter engine evaluates a request | `host`, `method`, `path` (path-only - query string stripped, secrets that a redaction rule matches replaced), `rule_action`, `rule_id`, `default_action_used` |
 | `proxy.redaction.applied` | `info` | One event per match when the redaction engine rewrites or blocks | `host`, `secret_kind` (rule name), `location` (`url` / `body` / `header:<name>`), `rule_id` |
 | `proxy.credential.injected` | `info` | Credential injector successfully writes an auth header | `host`, `injector` (name), `header_name` |
 | `proxy.mitm.bypass` | `info` | First CONNECT to a host in no-MITM mode (deduped per host per session) | `host`, `reason` (currently always `global`) |

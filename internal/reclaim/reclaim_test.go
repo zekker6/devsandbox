@@ -17,6 +17,7 @@ import (
 	"devsandbox/internal/herdrstate"
 	"devsandbox/internal/logrotate"
 	"devsandbox/internal/notice"
+	"devsandbox/internal/proxy"
 	"devsandbox/internal/sandbox"
 	"devsandbox/internal/sandbox/tools"
 	"devsandbox/internal/session"
@@ -810,7 +811,45 @@ func TestLocations_InternalErrorLogs(t *testing.T) {
 	}
 }
 
-// TestLocations_CatalogueIsComplete pins the catalogue to the fifteen locations
+// TestLocations_AskSockets runs the ask socket location against a real socket
+// directory: the socket of a dead session goes and the one of a live session
+// stays. TestSweepAskSockets in internal/proxy covers a pid the probe cannot
+// resolve, because no pid answers EPERM inside a devsandbox session.
+func TestLocations_AskSockets(t *testing.T) {
+	loc := locationNamed(t, "ask sockets")
+	root := filepath.Join(t.TempDir(), "sandbox")
+	tgt := Target{SandboxRoot: root, SandboxHome: sandbox.SandboxHomePath(root)}
+
+	dir := loc.Path(tgt)
+	if want := proxy.AskSocketDir(root); dir != want {
+		t.Fatalf("Path = %q, want %q", dir, want)
+	}
+
+	deadPID, livePID := reapedPID(t), os.Getpid()
+	sock := func(pid int) string { return filepath.Join(dir, strconv.Itoa(pid)+".sock") }
+	other := filepath.Join(dir, "notes.txt")
+	for _, path := range []string{sock(deadPID), sock(livePID), other} {
+		writeFile(t, path, 0)
+	}
+
+	n, err := loc.Run(tgt)
+	if err != nil {
+		t.Fatalf("Run: %v", err)
+	}
+	if n != 1 {
+		t.Errorf("removed = %d, want 1", n)
+	}
+	if _, err := os.Stat(sock(deadPID)); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("socket of a dead session survived: stat = %v", err)
+	}
+	for name, path := range map[string]string{"live": sock(livePID), "foreign": other} {
+		if _, err := os.Stat(path); err != nil {
+			t.Errorf("%s entry was removed: %v", name, err)
+		}
+	}
+}
+
+// TestLocations_CatalogueIsComplete pins the catalogue to the sixteen locations
 // the discovery table enumerates, in order. It is the check a reviewer runs a
 // new host-owned state directory against: adding one without registering it
 // here leaves it growing unreported, and dropping one silently retires a
@@ -844,6 +883,7 @@ func TestLocations_CatalogueIsComplete(t *testing.T) {
 		{name: "live shared temp", perSandbox: true},
 		{name: "proxy request logs", perSandbox: true, reportedOnly: true},
 		{name: "internal error logs", perSandbox: true, reportedOnly: true},
+		{name: "ask sockets", perSandbox: true},
 	}
 
 	got := Locations()

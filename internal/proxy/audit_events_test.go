@@ -71,7 +71,7 @@ func TestEmitFilterDecision_DenyAlwaysEmits(t *testing.T) {
 
 	rule := &FilterRule{Pattern: "api.example.com", Action: FilterActionBlock}
 	dec := FilterDecision{Action: FilterActionBlock, Rule: rule, Reason: "block rule"}
-	s.emitFilterDecision(req, dec)
+	s.emitFilterDecision(req, nil, dec)
 
 	got := mw.snapshot()
 	if len(got) != 1 {
@@ -105,14 +105,14 @@ func TestEmitFilterDecision_AllowGatedByFlag(t *testing.T) {
 	dec := FilterDecision{Action: FilterActionAllow, Reason: "matched allow rule",
 		Rule: &FilterRule{Pattern: "api.example.com", Action: FilterActionAllow}}
 
-	s.emitFilterDecision(req, dec)
+	s.emitFilterDecision(req, nil, dec)
 	if got := mw.snapshot(); len(got) != 0 {
 		t.Errorf("flag off allow → %d entries, want 0", len(got))
 	}
 
 	// Flag on → event emitted at info level.
 	s2, mw2 := newServerWithAuditWriter(t, true)
-	s2.emitFilterDecision(req, dec)
+	s2.emitFilterDecision(req, nil, dec)
 	got := mw2.snapshot()
 	if len(got) != 1 {
 		t.Fatalf("flag on allow → %d entries, want 1", len(got))
@@ -127,7 +127,7 @@ func TestEmitFilterDecision_PathHasNoQueryString(t *testing.T) {
 	req := reqFor(t, "GET", "https://api.example.com/v1/data?token=sk-test-leakcanary&user=bob")
 	dec := FilterDecision{Action: FilterActionBlock, Rule: &FilterRule{Pattern: "x"}}
 
-	s.emitFilterDecision(req, dec)
+	s.emitFilterDecision(req, nil, dec)
 
 	got := mw.snapshot()
 	path, _ := got[0].Fields["path"].(string)
@@ -145,6 +145,43 @@ func TestEmitFilterDecision_PathHasNoQueryString(t *testing.T) {
 	}
 }
 
+func TestLoggedPath(t *testing.T) {
+	const reset = "https://h.example/reset/s3cret?q=1"
+	cases := []struct {
+		name    string
+		url     string
+		pattern string
+		want    string
+	}{
+		{"nothing redacted", reset, "absent", "/reset/s3cret"},
+		{"secret in the path", reset, "s3cret", "/reset/[REDACTED:key]"},
+		{"secret in the query", reset, "q=1", "/reset/s3cret"},
+		{"escaped path", "https://h.example/a%20b%3Fc/s3cret", "s3cret", "/a b?c/[REDACTED:key]"},
+		{"redacted host does not parse", reset, "h[.]example", "[REDACTED]"},
+		// The query must not become a part of the path.
+		{"match starts at the query", "https://h.example/reset?token=abc&signature=private", `\?token=[^&]+`, "/reset"},
+		{"match runs from the path into the query", reset, `s3cret\?q`, "[REDACTED]"},
+		{"match runs from the host into the path", reset, `example/reset/s3cret`, "[REDACTED]"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			engine, err := NewRedactionEngine(&RedactionConfig{
+				Enabled: new(true),
+				Rules:   []RedactionRule{{Name: "key", Action: RedactionActionRedact, Pattern: tc.pattern}},
+			}, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s := &Server{config: &Config{}, redactionEngine: engine}
+			req := reqFor(t, "GET", tc.url)
+			redacted := s.redactForLog(req, nil, FilterDecision{Action: FilterActionBlock})
+			if got := loggedPath(req.URL, redacted); got != tc.want {
+				t.Errorf("loggedPath = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestEmitFilterDecision_DefaultActionFlagged(t *testing.T) {
 	s, mw := newServerWithAuditWriter(t, false)
 	req := reqFor(t, "GET", "https://x.example/")
@@ -154,7 +191,7 @@ func TestEmitFilterDecision_DefaultActionFlagged(t *testing.T) {
 		Reason:    "no rule matched",
 	}
 
-	s.emitFilterDecision(req, dec)
+	s.emitFilterDecision(req, nil, dec)
 
 	got := mw.snapshot()
 	if got[0].Fields["default_action_used"] != true {
@@ -169,7 +206,7 @@ func TestEmitFilterDecision_NilDispatcherIsNoop(t *testing.T) {
 	s := &Server{config: &Config{}}
 	req := reqFor(t, "GET", "https://x/")
 	// Must not panic.
-	s.emitFilterDecision(req, FilterDecision{Action: FilterActionBlock})
+	s.emitFilterDecision(req, nil, FilterDecision{Action: FilterActionBlock})
 }
 
 func TestEmitRedactionApplied_OneEventPerMatch(t *testing.T) {
@@ -355,7 +392,7 @@ func TestAuditEventHostsAgreeWithFilterDecision(t *testing.T) {
 			req := reqFor(t, "POST", tc.rawURL)
 			req.Host = tc.reqHost
 
-			s.emitFilterDecision(req, FilterDecision{Action: FilterActionBlock})
+			s.emitFilterDecision(req, nil, FilterDecision{Action: FilterActionBlock})
 			s.emitRedactionApplied(req, &RedactionResult{
 				Matched: true,
 				Matches: []RedactionMatch{{RuleName: "openai_key", Location: "body"}},

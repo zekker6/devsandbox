@@ -634,8 +634,8 @@ Each intercepted request emits up to three lines:
 
 ```
 DEBUG CONNECT chatgpt.com:443 -> MITM
-DEBUG request: POST chatgpt.com:443/backend-api/codex/responses
-DEBUG response: POST https://chatgpt.com:443/backend-api/codex/responses status=200 content-type="" streaming=false time_to_headers=412ms (body streamed, not buffered)
+DEBUG request: POST chatgpt.com/backend-api/codex/responses
+DEBUG response: POST https://chatgpt.com/backend-api/codex/responses status=200 content-type="" streaming=false time_to_headers=412ms (body streamed, not buffered)
 ```
 
 `time_to_headers` is how long the upstream took to return response headers.
@@ -796,9 +796,9 @@ The `url` scope canonicalizes the host half of the URL the same way and leaves t
 sent, because a URL's path is case-sensitive and its authority is not. Both sides are canonicalized:
 a `url` pattern's authority is lowercased and stripped of a trailing dot exactly as the request's is,
 so `https://API.Example.com/**` and `https://api.example.com/**` are the same rule. A port the scheme
-already implies is dropped from both, so `https://api.example.com/v1` matches a request whose URL the
-proxy builds as `https://api.example.com:443/v1` - which is every intercepted HTTPS request, since the
-URL is reconstructed from the CONNECT target. Write a non-default port explicitly when you mean one.
+already implies is dropped from both, so `https://api.example.com/v1` also matches a request
+that the client sends as `https://api.example.com:443/v1`. Write a non-default port explicitly when you
+mean one.
 
 A `url`-scoped `regex` is the exception: it is left exactly as written, because the path half of a URL
 is case-sensitive and compiling the whole pattern case-insensitively would widen it there. Spell the
@@ -812,11 +812,21 @@ In ask mode, requests require user approval via a separate monitor terminal. Thi
 
 Ask mode is reached two ways: `default_action = "ask"`, which prompts for every request no rule
 matched, and `action = "ask"` on a single rule, which prompts only for what that rule matches. Either
-one needs a monitor. **A request nobody answers within `ask_timeout`, or that arrives with no monitor
-connected, is blocked** - so start `devsandbox proxy monitor` in a second terminal whenever any rule
+one needs a monitor, so run `devsandbox proxy monitor` in a second terminal whenever any rule
 carries `action = "ask"`. The startup banner below only advertises the monitor for
 `default_action = "ask"`; a rule-level ask under an `allow` default prints
 `Filter: N rules, default action: allow` and still blocks its matches without one.
+
+What happens to a request depends on who is connected to the session when it arrives:
+
+| Connected to the session | Result |
+| ------------------------ | ------ |
+| Nothing | Blocked at once |
+| Only observers (`proxy monitor --json --observe`) | Waits for `ask_timeout`, then blocked |
+| One monitor or more | Waits for `ask_timeout`; the first answer decides, no answer blocks |
+
+A monitor or observer that connects while a request waits gets that request too. An observer
+therefore keeps a request open long enough for you to start a monitor and answer it.
 
 **Step 1**: Start the sandbox with ask mode:
 
@@ -835,43 +845,41 @@ Run in another terminal to approve/deny requests:
 Requests without response within 30s will be rejected.
 ```
 
+The time is your `ask_timeout`, 30 seconds by default.
+
 **Step 2**: Open another terminal (in the same project directory) and run the monitor:
 
 ```bash
 devsandbox proxy monitor
 ```
 
-The socket path is auto-detected from the current directory's sandbox. You can also specify it explicitly:
+The order of the two steps does not matter. The monitor serves every session of the project,
+finds a session that starts later, and can be stopped and started again while sessions run.
+Several monitors can run together: each one shows the request, and the first answer decides.
+
+Each session listens on its own socket, `logs/proxy/.ask/<pid>.sock` in the project's
+[sandbox directory](sandboxing.md#data-locations), where `<pid>` is the process id of that
+`devsandbox` launch. To serve one session only, give the monitor that path. It then ends when
+the session does:
 
 ```bash
-devsandbox proxy monitor /path/to/ask.sock
+devsandbox proxy monitor ~/.local/share/devsandbox/myproject-1a2b3c4d/logs/proxy/.ask/48213.sock
 ```
 
-The socket lives under the project's sandbox directory, so every devsandbox session of that project
-shares it. Both ends identify themselves when they connect: proxy and monitor exchange a role hello
-before any request, and each refuses a peer that does not answer with the opposite role. Two things
-follow from that:
+**Monitor and sandbox must be the same devsandbox version.** A monitor refuses a session of
+another build and reports it instead of serving it. A session that was started before the per-session
+sockets existed still listens on the old `ask.sock`: the monitor prints
+`A session or monitor of an older devsandbox build listens on ...` once and leaves that socket
+alone. Restart such a session to get a monitor for it. On the session's side, the proxy's internal
+log records `ask mode: refused a connection on ...` with the cause.
 
-- **Start the monitor before launching concurrent sessions.** A second session of the same project
-  finds the first session's socket, and since its owner is a proxy rather than a monitor, it blocks
-  every ask-mode request for its lifetime - the launch warns
-  `the ask socket ... is owned by another devsandbox session, not a monitor`. A monitor started
-  first owns the socket instead: every session connects to it, and requests are shown one at a time
-  so a key always answers the request on screen. If the monitor exits while sessions are running,
-  they keep re-dialing the socket and pick up a restarted monitor; a session that reaches another
-  session's proxy on that path instead stops with the same warning.
-- **Monitor and sandbox must be the same devsandbox version.** The hello names the protocol version.
-  A monitor or sandbox from a build that predates it, or that speaks a different version, is refused
-  and reported rather than served: the session warns
-  `the ask socket ... is owned by a monitor or session from an older devsandbox build`, and the
-  proxy's internal log records `ask mode: refused a connection on ...` with the cause.
-
-The monitor displays incoming requests:
+The monitor displays incoming requests, one at a time, and names the session each one came from:
 
 ```
 ┌──────────────────────────────────────────────────────────────────┐
 │  Request #3f9c0d2a8b1e4c7d9a6f5e0b2c4d8e1f                        │
 ├──────────────────────────────────────────────────────────────────┤
+│  Session: myproject (/home/user/code/myproject)                  │
 │  Method: GET                                                     │
 │  Host:   api.example.com                                         │
 │  Path:   /v1/users                                               │
@@ -891,7 +899,124 @@ Decision:
 A remembered answer applies to that host on that port. A request to another port of the same host, or over
 plain HTTP when you answered for HTTPS, opens a new prompt.
 
-**Timeout**: Requests that don't receive a response within 30 seconds are automatically rejected and logged to internal logs as unanswered. The window is measured from when the sandbox asked, not from when the prompt is drawn: a request that waited behind another session's prompt for longer than that is skipped with `expired before it could be shown` rather than drawn with a fresh window, since the sandbox has already blocked it.
+A key answers only the prompt it was pressed for. Each prompt ignores keys for the first 0.75
+seconds, and discards the keys typed before it was drawn. A key pressed in that time starts the 0.75
+seconds again, so wait a moment before you press again. When you hold a key down, it answers one
+prompt, and the next one ignores keys until 0.75 seconds after you release it. Arrow keys, function
+keys and `Alt` combinations answer nothing.
+
+With `cache_decisions = false` the session remembers nothing. The monitor then says that your `s` or
+`n` applies to this request only.
+
+When a prompt leaves the screen because its request ended another way (another monitor answered, the
+timeout passed, the session ended), the monitor says so in one line. When a request ended just
+before your key arrived, the monitor prints `Your answer was not used` and how the request ended. When
+another monitor answered just before the timeout, `Request timed out` can be followed by a line that
+says how the request ended. When the connection to a session is lost before the session confirms your
+answer, the monitor says that the answer may or may not have been used. When it is lost before the session
+confirms a timeout, the monitor says that another monitor may have answered the request.
+
+`Ctrl+C` ends the monitor. If its output goes to a program that stopped reading, `Ctrl+C` restores the
+terminal and a second `Ctrl+C` ends the monitor.
+
+**Timeout**: The proxy blocks a request that gets no answer within `ask_timeout` (30 seconds by default). The request log and the internal logs record it as unanswered, with the reason, unless a [log-skip rule](#skipping-log-entries) matches it. The window starts when the sandbox asks, not when the prompt is drawn: a request that waited behind other prompts for longer than that is skipped with `expired before it could be shown`, since the sandbox has already blocked it.
+
+#### Integrations
+
+`devsandbox proxy monitor --json` is the same monitor for a program instead of a person. It
+writes events to stdout and reads decisions from stdin, one JSON object per line. Use it to show
+pending requests in a status bar, send a notification, or answer requests from your own tool.
+
+| Flag | Effect |
+| ---- | ------ |
+| `--json` | JSON lines in place of the terminal UI. Serves the sessions of **all** projects |
+| `--project` | Limits `--json` to the sessions of the current project |
+| `--observe` | Connects as an observer: gets every event, cannot answer, does not read stdin. Needs `--json` |
+
+A socket path as the argument limits `--json` to that one session, as it does for the terminal UI.
+
+**Events (stdout).** The first line is always `hello`. This is schema 1: later versions only add
+fields, and a removed or changed field increments `schema`.
+
+```json
+{"type":"hello","schema":1}
+{"type":"session","state":"connected","session":"myproject-1a2b3c4d:48213","name":"myproject","project":"/home/user/code/myproject","pid":48213,"pane":"w1:p2"}
+{"type":"request","id":"3f9c0d2a8b1e4c7d9a6f5e0b2c4d8e1f","session":"myproject-1a2b3c4d:48213","method":"GET","url":"https://api.example.com/v1/users","host":"api.example.com","path":"/v1/users","headers":{"User-Agent":"curl/8.5.0"},"body":"","deadline":"2026-12-28T17:20:53.512Z"}
+{"type":"resolved","id":"3f9c0d2a8b1e4c7d9a6f5e0b2c4d8e1f","session":"myproject-1a2b3c4d:48213","outcome":"allow","remember":false,"by":"other"}
+{"type":"session","state":"disconnected","session":"myproject-1a2b3c4d:48213","name":"myproject","project":"/home/user/code/myproject","pid":48213}
+{"type":"error","message":"No open request with this id","id":"00000000000000000000000000000000"}
+```
+
+| Type | Fields |
+| ---- | ------ |
+| `hello` | `schema` |
+| `session` | `state` (`connected` or `disconnected`), `session`, `name`, `project`, `pid`, `pane` |
+| `request` | `id`, `session`, `method`, `url`, `host`, `path`, `headers`, `body`, `deadline` |
+| `resolved` | `id`, `session`, `outcome` (`allow`, `block`, `timeout`, `cancelled`), `remember`, `by` |
+| `error` | `message`, and `session` or `id` when the error belongs to one |
+
+- **Key on `session`, not on `name`.** `session` is `<sandbox directory>:<pid>` and is unique
+  among running sessions. `name` is the session name that `devsandbox sessions` shows. It is a
+  label: two sessions that start together can get the same one.
+- `pid` is the process id of the `devsandbox` launch. `pane` is the herdr pane the session
+  runs in, and is absent outside herdr.
+- `host` is the destination the proxy connects to. For an intercepted HTTPS request that is the host
+  the request itself names, also when the sandbox opened the tunnel to another one. It includes a port
+  only when the request does. With `--no-mitm` it is the `<host>:<port>` of the tunnel.
+- `headers` holds only `Content-Type`, `User-Agent` and `Authorization`, the last one always as
+  `[REDACTED]`. They are the headers the sandbox sent: the proxy [injects a
+  credential](#credential-injection) only after the request is allowed, so no event holds one.
+  `body` is the first 200 bytes of the request body, followed by `...` when the body
+  is longer. It holds fewer bytes when the [body capture limit](#body-capture-limit) is lower or
+  the sandbox sends the body slowly, and only `...` when nothing of a body was captured. `deadline` is the RFC 3339 time at which the proxy blocks the request if nobody
+  answers.
+- `by` says who ended the request: `self` for a decision this process sent, `other` for another
+  monitor, `proxy` for `timeout` and `cancelled`. `remember` is true when the
+  session keeps the decision for that host and port until it ends. It is always false with
+  `cache_decisions = false`. An explicit `allow` or `block` rule still wins over a kept decision.
+- Every `request` gets exactly one `resolved`. When a session goes away with requests open, also
+  when it was killed, each of them gets `resolved` with `cancelled` before the
+  `disconnected` line. A consumer that sets a marker on `request` can clear it on `resolved`.
+  If the session is still there, the monitor connects to it again, and the requests that still
+  wait arrive as new `request` lines with the same `id`. When you sent a decision just before
+  the `disconnected` line, the session can have used it although you got `cancelled`.
+
+**Decisions (stdin).** One object per line, with these keys and no others:
+
+```json
+{"id":"3f9c0d2a8b1e4c7d9a6f5e0b2c4d8e1f","action":"allow","remember":false}
+```
+
+`action` is `allow` or `block`. `id` and `action` are required. `remember` is `true` or `false`, and
+`false` when you leave it out. A line that is not valid, names another key, repeats a key or
+names an action or id the monitor does not know gets an `error` line and decides nothing. When
+stdin closes, the stream continues without decisions and open requests run to their timeout. The
+command exits non-zero when it cannot write to stdout, and with status 0 on SIGINT or SIGTERM.
+
+**Escape decoded fields before you show them.** The sandbox chooses `method`, `url`, `host`,
+`path`, `headers` and `body`, and a terminal acts on the escape sequences it is handed. The
+lines themselves are safe to print: every control and format character in them is written as a
+`\uXXXX` escape. A JSON decoder turns those back into the original characters, so a program
+that prints a decoded field to a terminal, a status bar or a notification must remove or escape
+control characters first.
+
+An observer is enough to get notified. This prints one line per pending request and never
+answers:
+
+```bash
+devsandbox proxy monitor --json --observe |
+  jq -a --unbuffered 'select(.type == "request") | "\(.session) \(.method) \(.host)"'
+```
+
+`-a` writes every control and non-ASCII character as a `\uXXXX` escape. Do not add `-r`: it prints
+the decoded string. `@json` alone is not enough, because it leaves C1 controls and bidirectional
+overrides as they are.
+
+**Read stdout all the time.** When your program stops reading, `proxy monitor` stops reading from
+the proxy too, and the proxy disconnects it once the buffers between them are full. It then no
+longer counts as connected: requests still reach the other monitors, and with no other client they
+are blocked at once. When your program reads again, it gets `cancelled` for the requests it was
+shown, then `disconnected`, and the monitor connects again.
 
 ### Generate Filter Rules from Logs
 
@@ -945,7 +1070,7 @@ The proxy can inject authentication credentials into requests for specific domai
 ### How It Works
 
 1. **Intercept** - The proxy intercepts outgoing requests from the sandbox.
-2. **Match** - For each configured credential injector, it checks whether the request host matches the injector's `host` (exact match or glob).
+2. **Match** - For each configured credential injector, once the [filter](#http-filtering) has allowed the request, it checks whether the request host matches the injector's `host` (exact match or glob).
 3. **Inject** - If matched, the injector sets the configured `header` to the rendered `value_format` with `{token}` substituted from the resolved `source`. The existing header is preserved unless `overwrite = true`.
 4. **Isolate** - The sandbox process never sees the token. It is read from the host environment and added transparently.
 
@@ -1179,7 +1304,7 @@ devsandbox logs proxy --json | jq 'select(.redaction_action != null)'
 - Content redaction requires proxy mode (`--proxy`), and MITM for anything beyond plain HTTP. What it does and does not
   cover is spelled out under [Redaction Coverage](#redaction-coverage).
 - All source values must resolve at startup. If an environment variable is missing, a file is unreadable or a command fails, devsandbox exits with an error (**fail-closed**).
-- Log entries for blocked and redacted requests have secrets replaced - secrets never appear in proxy logs.
+- Log entries for blocked and redacted requests have secrets replaced - secrets never appear in proxy logs. This includes a request that the filter or ask mode refused, and the `path` of a `proxy.filter.decision` [audit event](configuration.md#audit-logging), which is `[REDACTED]` as a whole when a match is not inside the path alone but also covers a part of the host or the query. The proxy does not read the rest of such a request's body, so a secret that the [body capture limit](#body-capture-limit) cuts in two is not recognized, and its first part stays in the log.
 - Redaction rules are always **additive** when merging configs. The default action uses most-restrictive-wins.
 - Redaction rules must not match values used by credential injectors. If a redaction rule (source or pattern) would match an injected credential, devsandbox exits with an error at startup. This prevents the confusing situation where credential injection adds a token and redaction immediately blocks it.
 - When multiple rules match, the most severe action wins: **block > redact > log**.

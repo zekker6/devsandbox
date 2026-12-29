@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"strings"
@@ -267,6 +268,7 @@ func (e *RedactionEngine) Scan(req *http.Request, body []byte) *RedactionResult 
 			redactIndices = append(redactIndices, m.rule)
 		}
 		result.URL = e.redactStringFiltered(urlStr, redactIndices)
+		result.Path = e.redactPath(urlStr, result.URL, redactIndices)
 		result.Headers = e.redactHeadersFiltered(req.Header, redactIndices)
 		result.Body = []byte(e.redactStringFiltered(bodyStr, redactIndices))
 	}
@@ -294,6 +296,27 @@ func (e *RedactionEngine) redactStringFiltered(s string, indices []int) string {
 		}
 	}
 	return s
+}
+
+// redactPath returns the redacted path of urlStr, whose whole redacted form is
+// redactedURL. It redacts the part before the query on its own: a rule can also
+// replace the "?", and the rest of the query would then read as path. When a
+// match runs across the end of the path, or a placeholder in the host makes a
+// URL that does not parse, there is no path to show.
+func (e *RedactionEngine) redactPath(urlStr, redactedURL string, indices []int) string {
+	end := strings.IndexAny(urlStr, "?#")
+	if end < 0 {
+		end = len(urlStr)
+	}
+	beforeQuery := e.redactStringFiltered(urlStr[:end], indices)
+	if beforeQuery+e.redactStringFiltered(urlStr[end:], indices) != redactedURL {
+		return "[REDACTED]"
+	}
+	parsed, err := url.Parse(beforeQuery)
+	if err != nil {
+		return "[REDACTED]"
+	}
+	return parsed.Path
 }
 
 // redactHeadersFiltered creates a copy of headers with secret values replaced for given rule indices.

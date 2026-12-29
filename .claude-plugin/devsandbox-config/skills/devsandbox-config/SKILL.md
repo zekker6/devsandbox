@@ -52,6 +52,7 @@ Start at `configuration/` and its **Quick Reference** table, which lists every c
 | `[proxy]` - `enabled`, `port`, `mitm`, `extra_env`, `extra_ca_env` | `.../docs/configuration/` | Proxy Settings; Proxy Extra Environment Variables; Proxy Extra CA Environment Variables |
 | `[proxy.credentials.<name>]` - keeping a token on the host | `.../docs/configuration/`, then `.../docs/proxy/` | Proxy Credentials; then Credential Injection for presets, source types, specificity, `overwrite` |
 | `[proxy.filter]` - allowing or blocking destinations | `.../docs/proxy/` | HTTP Filtering - pattern types, scopes, ask mode, generating rules from logs |
+| watching or answering ask-mode requests from a tool (`proxy monitor --json`) | `.../docs/proxy/` | Ask Mode; Integrations |
 | `[proxy.redaction]` - secrets in outgoing requests | `.../docs/proxy/` | Content Redaction |
 | `[proxy.log_skip]` - keeping entries out of the log | `.../docs/proxy/` | Skipping Log Entries |
 | proxy mode failing to start, pasta or egress lockdown errors | `.../docs/proxy/` | Requirements (bwrap backend); Troubleshooting |

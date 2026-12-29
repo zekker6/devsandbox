@@ -4,6 +4,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"strconv"
 
 	"devsandbox/internal/config"
 	"devsandbox/internal/logging"
@@ -86,6 +87,9 @@ type Config struct {
 	// ProjectDir is the project directory for resolving .env files.
 	ProjectDir string
 
+	// AskSession names this launch to ask-mode clients.
+	AskSession AskSession
+
 	// MaxLogBodyBytes bounds how many bytes of a request or response body the
 	// request logger records. nil → config.DefaultMaxLogBodyBytes, 0 → no
 	// bodies. Read through GetMaxLogBodyBytes.
@@ -118,19 +122,22 @@ func NewConfig(sandboxBase string, port int) *Config {
 	}
 }
 
-// AskSocketDir returns the directory for the ask mode socket.
+// AskSocketDir returns the directory for the ask mode sockets.
 func AskSocketDir(sandboxBase string) string {
 	return filepath.Join(sandboxBase, LogBaseDirName, ProxyLogDirName, ".ask")
 }
 
-// AskSocketPath returns the full path to the ask mode Unix socket.
-func AskSocketPath(sandboxBase string) string {
-	return filepath.Join(AskSocketDir(sandboxBase), "ask.sock")
+// AskSessionSocketPath returns the ask socket of the launch whose devsandbox
+// pid is pid.
+func AskSessionSocketPath(sandboxBase string, pid int) string {
+	return filepath.Join(AskSocketDir(sandboxBase), strconv.Itoa(pid)+".sock")
 }
 
-// AskLockPath returns the path to the ask mode lock file.
-func AskLockPath(sandboxBase string) string {
-	return filepath.Join(AskSocketDir(sandboxBase), "ask.lock")
+// LegacyAskSocketPath returns the one per-project socket a build before the
+// per-session sockets used. Nothing in this build listens there; a session of
+// such a build can still hold it.
+func LegacyAskSocketPath(sandboxBase string) string {
+	return filepath.Join(AskSocketDir(sandboxBase), "ask.sock")
 }
 
 func (c *Config) EnsureCADir() error {

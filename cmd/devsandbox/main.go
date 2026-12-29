@@ -621,10 +621,17 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		defer func() { _ = logDispatcher.Close() }()
 	}
 
+	// Resolve the session name for the port forwarding registry. Before the
+	// proxy config, because the ask socket's hello carries the name.
+	if cfg.ProxyEnabled {
+		sandboxName = resolveSessionName(sandboxName, projectDir, session.DefaultStore)
+	}
+
 	// Prepare proxy config before launching proxy + active tools in parallel.
 	var pCfg *proxy.Config
 	if cfg.ProxyEnabled {
 		pCfg = proxy.NewConfig(cfg.SandboxRoot, proxyPort)
+		pCfg.AskSession = buildAskSession(sandboxName, cfg.SandboxRoot, projectDir)
 		pCfg.MITM = cfg.ProxyMITM
 		pCfg.Dispatcher = logDispatcher
 		pCfg.LogReceivers = appCfg.Logging.Receivers
@@ -702,11 +709,10 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		if pCfg.Filter != nil && pCfg.Filter.IsEnabled() {
 			if pCfg.Filter.DefaultAction == proxy.FilterActionAsk {
 				notice.Info("Filter: ask mode (default action for unmatched requests)")
-				notice.Info("\nRun in another terminal to approve/deny requests:\n  devsandbox proxy monitor\n\nRequests without response within 30s will be rejected.")
+				notice.Info("%s", askModeHint(pCfg.Filter))
 			} else {
 				notice.Info("Filter: %d rules, default action: %s", len(pCfg.Filter.Rules), pCfg.Filter.DefaultAction)
 			}
-			warnAskHandshake(proxyServer.AskServer())
 		}
 
 		if pCfg.Redaction != nil && pCfg.Redaction.IsEnabled() {
@@ -738,17 +744,6 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 
 	// The session lock is already held: DesignateSession took it above, before
 	// the concurrent-session designation that reads it.
-
-	// Resolve session name for port forwarding registry
-	if cfg.ProxyEnabled {
-		sessionStore, storeErr := session.DefaultStore()
-		if storeErr == nil {
-			sessionStore.CleanStale()
-			if sandboxName == "" {
-				sandboxName = sessionStore.AutoName(projectDir)
-			}
-		}
-	}
 
 	// Audit logging: build session context AFTER AutoName resolves so
 	// sandbox_name is populated, then attach to dispatcher and notice.
@@ -782,10 +777,7 @@ func runSandbox(cmd *cobra.Command, args []string) (retErr error) {
 		// (cmd/devsandbox/main.go:961) sets proxyRes.signaled and triggers
 		// natural runSandbox return, so this defer runs.
 		sessionStart := time.Now()
-		defer func() {
-			signaled := proxyRes != nil && proxyRes.signaled.Load()
-			emitSessionEnd(logDispatcher, sessionStart, retErr, signaled, proxyServer)
-		}()
+		defer func() { endSession(logDispatcher, sessionStart, retErr, proxyRes) }()
 	}
 
 	// Build RunConfig and delegate to the isolator
@@ -1246,17 +1238,41 @@ func deferProxyCleanup(result *proxyResult) {
 	result.cleanup()
 }
 
-// warnAskHandshake reports an ask server that found the socket owned by another
-// session. The ask socket is per project: a second session finds the first's
-// socket live and, before the role handshake, took that proxy for its monitor.
-// Now it refuses and blocks every ask. This runs before SetRunning, so a Warn
-// lands on the confirmation gate.
-func warnAskHandshake(askServer *proxy.AskServer) {
-	if askServer == nil {
-		return
+// resolveSessionName returns the launch's session name: name when the user
+// gave one, else a free name from the session store. It stays empty when the
+// store cannot be opened.
+func resolveSessionName(name, projectDir string, openStore func() (*session.Store, error)) string {
+	store, err := openStore()
+	if err != nil {
+		return name
 	}
-	if err := askServer.HandshakeError(); err != nil {
-		notice.Warn("%v", err)
+	store.CleanStale()
+	if name == "" {
+		name = store.AutoName(projectDir)
+	}
+	return name
+}
+
+// askModeHint tells the user how to answer requests, and until when.
+func askModeHint(filter *proxy.FilterConfig) string {
+	return fmt.Sprintf("\nRun in another terminal to approve/deny requests:\n  devsandbox proxy monitor\n\nRequests without response within %ds will be rejected.", filter.GetAskTimeout())
+}
+
+// buildAskSession describes this launch to ask-mode clients. An empty name
+// (the session store could not be opened) falls back to the sandbox directory
+// name, so a client always has a label to show.
+func buildAskSession(name, sandboxRoot, projectDir string) proxy.AskSession {
+	dirName := filepath.Base(sandboxRoot)
+	if name == "" {
+		name = dirName
+	}
+	pid := os.Getpid()
+	return proxy.AskSession{
+		ID:      fmt.Sprintf("%s:%d", dirName, pid),
+		Name:    name,
+		Project: projectDir,
+		PID:     pid,
+		Pane:    os.Getenv("HERDR_PANE_ID"),
 	}
 }
 

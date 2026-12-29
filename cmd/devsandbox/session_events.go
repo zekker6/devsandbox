@@ -56,6 +56,19 @@ func emitSessionStart(
 	_ = d.Event(logging.LevelInfo, "session.start", fields)
 }
 
+// endSession stops the proxy, if the session has one, and writes session.end.
+// In that order, because the requests that the stop cancels are logged and
+// counted too.
+func endSession(d *logging.Dispatcher, start time.Time, retErr error, res *proxyResult) {
+	if res == nil {
+		emitSessionEnd(d, start, retErr, false, nil)
+		return
+	}
+	signaled := res.signaled.Load()
+	res.cleanup()
+	emitSessionEnd(d, start, retErr, signaled, res.server)
+}
+
 // emitSessionEnd writes a session.end audit event. Pulls exit code from
 // retErr (interpreting *exec.ExitError when present) and request count from
 // the proxy's RequestLogger if available. Safe to call on a closed dispatcher

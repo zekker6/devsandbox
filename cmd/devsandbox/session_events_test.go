@@ -2,7 +2,10 @@ package main
 
 import (
 	"errors"
+	"net/http"
+	"net/url"
 	"os/exec"
+	"strings"
 	"testing"
 	"time"
 
@@ -203,5 +206,48 @@ func TestExitCodeFromError(t *testing.T) {
 	}
 	if got := exitCodeFromError(errors.New("x")); got != 1 {
 		t.Errorf("generic error → %d, want 1", got)
+	}
+}
+
+// The requests that the end of the session cancels belong to the session: they
+// are logged before session.end and are in its count.
+func TestEndSession_CountsTheRequestsItCancels(t *testing.T) {
+	d := logging.NewDispatcher()
+	mw := &captureWriter{}
+	d.AddWriter(mw)
+	pCfg := proxy.NewConfig(shortTempDir(t), 0)
+	pCfg.MITM = false
+	pCfg.Filter = &proxy.FilterConfig{DefaultAction: proxy.FilterActionAsk}
+	pCfg.AskSession = proxy.AskSession{ID: "proj:1", Name: "proj", PID: 1}
+	pCfg.Dispatcher = d
+	res, err := startProxyServer(pCfg, func() {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.cleanup()
+
+	events := runAskManager(t, newAskSocketManager(proxy.AskSessionSocketPath(pCfg.SandboxBase, 1), proxy.AskRoleObserver))
+	awaitAskEvent(t, events, "the session", sessionEvent("proj", true))
+	proxyURL := &url.URL{Scheme: "http", User: url.UserPassword("devsandbox", res.token), Host: res.server.Addr()}
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyURL(proxyURL)}, Timeout: 10 * time.Second}
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if resp, err := client.Get("http://example.invalid/open"); err == nil {
+			_ = resp.Body.Close()
+		}
+	}()
+	awaitAskEvent(t, events, "the request", func(ev askEvent) bool { return ev.Kind == askEventRequest })
+
+	endSession(d, time.Now(), nil, res)
+	<-done
+
+	got := mw.snapshot()
+	last := got[len(got)-1]
+	if last.Fields["event"] != "session.end" || last.Fields["proxy_request_count"] != int64(1) {
+		t.Errorf("last entry = %+v, want session.end with one request", last)
+	}
+	if len(got) < 2 || !strings.Contains(got[len(got)-2].Message, "example.invalid/open") {
+		t.Errorf("entries = %+v, want the cancelled request before session.end", got)
 	}
 }

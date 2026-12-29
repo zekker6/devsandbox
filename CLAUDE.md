@@ -90,9 +90,9 @@ Two more invariants come from the herdr agent-reporting work:
 
 ## Host-owned state and the reclaim catalogue
 
-`internal/reclaim` catalogues every place devsandbox writes state on the host for its own bookkeeping - fifteen `Location`s, each naming itself, its path and the function that sweeps it. It is a list of *places*, not of moments: every component keeps its sweep where it is and the launch keeps calling it in the order the launch needs, and the catalogue only points at that logic. That is what gives `sandboxes prune` one command that sweeps every location, one report shape for what a sweep did, and a reviewer one list to check a new state directory against. A `BeforeRun`/`AfterRun` hook bus was considered and rejected: `AfterRun` is `defer` with a registry in front, and every leak in these locations exists precisely because the process was killed before its own cleanup could run.
+`internal/reclaim` catalogues every place devsandbox writes state on the host for its own bookkeeping - sixteen `Location`s, each naming itself, its path and the function that sweeps it. It is a list of *places*, not of moments: every component keeps its sweep where it is and the launch keeps calling it in the order the launch needs, and the catalogue only points at that logic. That is what gives `sandboxes prune` one command that sweeps every location, one report shape for what a sweep did, and a reviewer one list to check a new state directory against. A `BeforeRun`/`AfterRun` hook bus was considered and rejected: `AfterRun` is `defer` with a registry in front, and every leak in these locations exists precisely because the process was killed before its own cleanup could run.
 
-- **State devsandbox keeps for itself must record an owner per entry and appear in the catalogue.** The owner is a pid in the entry name, a held lock, or a reference to state elsewhere whose absence proves the entry abandoned - herdr pane records name the sandbox root their launch used, and go when it does. `TestLocations_CatalogueIsComplete` pins the fifteen names in order, so a location added without registering it, or one silently retired, fails there. Reclaiming by **age alone** is the weaker rule, because it cannot tell an abandoned entry from an idle one; where it is the only rule available it has to be justified at the registration, as the orphaned shared temp's 7 days is.
+- **State devsandbox keeps for itself must record an owner per entry and appear in the catalogue.** The owner is a pid in the entry name, a held lock, or a reference to state elsewhere whose absence proves the entry abandoned - herdr pane records name the sandbox root their launch used, and go when it does. `TestLocations_CatalogueIsComplete` pins the sixteen names in order, so a location added without registering it, or one silently retired, fails there. Reclaiming by **age alone** is the weaker rule, because it cannot tell an abandoned entry from an idle one; where it is the only rule available it has to be justified at the registration, as the orphaned shared temp's 7 days is.
 - **A state directory is `0700` and a state file `0600`.** The sandbox root was `0755`, so other host users could read every open-permission file in a sandbox home. `EnsureSandboxDirs` chmods an existing root at each launch; the sandbox home below it stays `0755`. `notice.Setup` creates its directory `0700` and keeps its file `0644`, because the shim in the container opens `/tmp/devsandbox-shim.log` through the same function.
 - **The pid probe answers uncertainty as alive, so a pid-keyed location needs an age backstop or an accepted leak.** `procstate.Alive` answers dead only when the kernel says the process is gone; EPERM - a pid recycled by *another user's* process - reads as alive, so an uncertain probe never authorizes a deletion. Every one of these directories is per-user, so that answer is conservative rather than correct and the entry would otherwise survive forever. Session records and interrupted removals carry a 30-day backstop, because the first holds its session name against every later launch and the second is an entire sandbox tree. **A backstop belongs on the uncertain answer and not on "alive", which is why those two read `procstate.Probe` rather than `Alive`:** age says nothing about whether a session is still running - a record is rewritten only when its forwarded ports change - so aging out a pid the kernel confirms is *live* drops a running session from `devsandbox sessions` and frees its name for the next launch, and does the same to a staged tree the teardown holding that pid is still deleting. Egress markers and run directories deliberately carry none: the leak is an empty directory, and a wrong deletion costs a live session its exit-78 marker or its open sockets. Say which of the two it is where the location is registered.
 - **`~/.local/share/devsandbox-scratchpads/` is the deliberate exception.** It holds the user's work rather than devsandbox's bookkeeping, its lifecycle is user-directed through `devsandbox scratchpad rm`, and it must never be swept. It is named here as an exception so it does not read as a location someone forgot to register.
@@ -232,8 +232,8 @@ falls through to host. Three things are load-bearing:
   A **url**-scoped regex is the one left as written, because a URL's path half *is* case-sensitive; that one is
   documented rather than fixed. Canonicalizing one side only is the same bug in the other direction: `canonicalizeURL`
   and `canonicalizeURLPattern` share `canonicalizeAuthority` so a url rule and a url target agree, including on dropping
-  the port the scheme implies - MITM rebuilds every `req.URL` from the CONNECT target, so *every* intercepted HTTPS
-  request arrives spelled `https://host:443/...`. Anything else that compares or map-keys a host - `log_skip` rules, the
+  the port the scheme implies - an intercepted HTTPS request arrives spelled `https://host:443/...` when its `Host`
+  header carries the port and `https://host/...` when it does not. Anything else that compares or map-keys a host - `log_skip` rules, the
   credential injector's `host` matcher, the ask-mode decision cache, `Server.bypassedHosts` - goes through the same
   helper or drifts from it.
 - **A host regex on an `allow` rule is a full match; on `block` and `ask` it matches anywhere.** Go finds a regex
@@ -246,44 +246,124 @@ falls through to host. Three things are load-bearing:
   other port. A port the authority leaves out comes from the scheme; a CONNECT target always names its port. The
   proxy stores the key on the `AskRequest` it built (`cacheKey`, unexported so that it never crosses the socket),
   not on anything the monitor sends back.
-- **The host a request goes to is `req.URL.Host`, never `req.Host`.** goproxy rebuilds `req.URL` from the CONNECT target
-  and leaves `req.Host` as the tunneled request spelled it, while the transport dials `req.URL.Host`. Matching the
-  header meant `CONNECT evil:443` carrying `Host: allowed` was checked against a name it was not contacting, and the
-  same value keyed the decision cache, so one ask-mode approval was reusable against any destination. `RequestHost`
-  is the single reader; filtering, the cache, the ask prompt and the audit event all go through it.
+- **The host a request goes to is `req.URL.Host`, never `req.Host`.** The transport dials `req.URL.Host`. In
+  an intercepted tunnel goproxy fills it from the inner request - its absolute target or its `Host` header - and from the
+  CONNECT target only when the inner request names no host, so `CONNECT a:443` with `Host: b` inside is dialed, filtered,
+  asked about and cached as `b`. A check that reads another field than the one that is dialed makes one ask-mode approval
+  reusable against any destination. `RequestHost` is the single reader; filtering, the cache, the ask prompt and the audit
+  event all go through it. `TestServerCONNECT_MITM_AskNamesTheHostThatIsDialed` compares the asked and the dialed host on
+  the pinned goproxy.
 
 ## Ask mode socket and monitor
 
-`internal/proxy/askmode.go` is the Unix socket between a proxy running `--filter-default=ask` and `devsandbox proxy
-monitor`; `cmd/devsandbox/proxy.go` is the monitor. Three invariants, each because it was violated:
+`internal/proxy/askmode.go` is the ask server of a proxy that has an `ask` action. `cmd/devsandbox` holds its clients:
+`askmonitor.go` (the connection manager), `proxy.go` (the TUI) and `askjson.go` (`proxy monitor --json`). The socket
+protocol (`AskProto`) is internal and changes with the binary; the stable contract is the JSON-line schema
+(`askJSONSchema`), where fields are added only and a removed or changed field increments the number. Each invariant
+below is here because it was violated or because an earlier design made it necessary:
 
-- **Every connection opens with a role hello, and each end requires the opposite role.** The socket path is per
-  project, so a second session of the same project finds the first's socket live, dials it, and used to be accepted as
-  that proxy's monitor - and an `AskRequest` forwarded to a proxy decoded as an `AskResponse` with an empty action,
-  which read as allow. Two sessions then approved each other's requests with nobody asked. `AskHandshake` sends
-  `{"proto":"devsandbox-ask/1","role":"proxy"|"monitor"}` as the first JSON object in both directions - on the initial
-  connection **and on every re-dial of the reconnect loop**, because the path is the one a monitor used to own and a
-  concurrent session's proxy may have taken it since - and a missing, wrong-protocol or same-role hello closes the
-  connection before any request is sent. A proxy must never accept a proxy-role peer, in either direction. A proxy
-  that dials and is refused enters a dead state - `HasMonitor` false, every `Ask` returns `ErrNoMonitor` and blocks,
-  no reconnect - and reports it through `HandshakeError` instead of failing the launch, because the socket's owner
-  could trigger that failure at will. `main.go` raises it as `notice.Warn` before `SetRunning` so it lands on the
-  confirmation gate; a refusal during a reconnect is `notice.Alert` in `refuseSocketOwner`, because by then the
-  workload owns the terminal. Independently of the handshake, `RequestApproval` maps any `Action` outside
-  `{allow, block}` to block and logs the raw value with `%q`, and request ids come from `crypto/rand`, so a peer
-  cannot resolve a request it was never sent.
-- **A monitor unlinks the socket only on a dial nobody answers.** `connectOrServeMonitor` treats `errAskSocketStale`
-  (connection refused) as the one stale-socket signal; a peer that answers but fails the handshake is
-  `errAskPeerRejected` and is reported as is. Removing a socket a running session owns would cut that session off
-  from its monitor.
-- **Any sandbox-supplied string printed to a host terminal goes through `internal/termsafe`.** The monitor runs the
-  terminal in raw mode and printed the request's method, host, path and headers verbatim, so a request could redraw
-  the approval prompt or move the cursor - and its two error paths embedded the decode error, which quotes the
-  offending bytes, into the same terminal. `termsafe.Escape` (Cc and Cf become visible escapes, printable non-ASCII
-  passes) and `termsafe.Truncate` (by rune, never mid-character) wrap every field, the decision echo and both error
-  paths in `cmd/devsandbox/proxy.go`. The rule is general: a byte that originated inside the sandbox reaches a host
-  terminal only through `termsafe`, and that includes an error string that wraps sandbox input. `devsandbox logs
-  proxy` is the same case for a logged URL and both bodies: Go's HTTP server refuses a C0 control in a request target
+- **The proxy listens and never dials.** Each launch owns `<sandboxRoot>/logs/proxy/.ask/<pid>.sock`
+  (`AskSessionSocketPath`), and every client dials. The earlier design had one `ask.sock` per project that the proxy
+  dialed when a monitor owned it: a second session then took the first session's proxy for its monitor, and an
+  `AskRequest` decoded as an `AskResponse` with an empty action, which read as allow. The role hello stays as the
+  second barrier: the proxy reads the client hello first, accepts `monitor` and `observer`, and gives a `proxy` role, a
+  missing hello or another proto no answer at all. The session block in the proxy hello comes from
+  `Config.AskSession`, which `main.go` fills before the proxy starts. No field of it comes from a request.
+- **Only its own path and a dead pid's path are the server's to remove.** `NewAskServer` removes its own path before
+  `Listen`, because a killed session with a recycled pid leaves a file that fails the launch with `address already in
+  use`. `SweepAskSockets` removes a sibling only when `procstate.Probe` says Dead. Live and Unknown stay, with no age
+  backstop: the leak is one socket file, and a wrong unlink cuts a live session off from every monitor that has not
+  dialed yet. Both run under `lockAskSocketDir`: without it a launch that got the pid between the probe and the unlink
+  lost its new socket. The monitor unlinks nothing. It dials the legacy `ask.sock` once and reports a live one once
+  (`checkLegacySocket`). A path that fails the hello `askMaxHelloFailures` times in a row is reported and not dialed
+  again until its file is gone: one failure is also what a session that shuts down looks like, and a proxy of another
+  build logs every refused dial. A hello *timeout* is retried without limit, because a stopped session can continue.
+  Only a refused connection or a missing file means a dead socket. Any other dial error is reported once and retried,
+  for the legacy socket too. What the manager remembers belongs to one socket *file* (`sameSocketFile`: device, inode
+  and mtime), not to the path: a new session can get a dead one's pid and replace the file between two scans.
+- **An observer cannot answer.** `readPeer` drops and logs a decision from an `observer` connection. An observer still
+  counts as a peer for the pending rule: no peer blocks at once (`ErrNoMonitor`), an observer alone holds the request
+  until `ask_timeout`, and a peer that connects late gets each pending request again. `admitClient` registers the peer
+  and queues the proxy hello under one lock, so a client that has read the hello is already counted. Sent before the
+  registration, the hello let a request that came right after it end in `ErrNoMonitor`.
+- **A client decision line goes through `proxy.DecodeAskResponse`, on the socket and on `--json` stdin.** It is
+  `socketproxy.StrictUnmarshal` plus a refusal of `"remember": null`, which `encoding/json` reads as false. The proxy
+  caps a decision line at `askClientLineLimit` and disconnects a peer that exceeds it. The client hello has neither: it
+  is bounded by the hello deadline and grants nothing beyond the role it names. `decide` then maps any action outside
+  `{allow, block}` to block with `remember` false and logs the raw value with `%q`, before the fan-out, so a
+  `resolved` message never carries an action the proxy did not act on. Its `remember` is what
+  `CacheDecision` did, which is nothing with `cache_decisions = false`; the TUI corrects its echo from it. `decide` compares the deadline and caches the decision
+  under the state lock. Left to the waiting `Ask`, a late allow could win over the timeout, and two remembered decisions
+  for one host could be cached in the reverse order. Request ids come from `crypto/rand`, so a peer cannot resolve a
+  request it was never sent. The monitor side reads with one `bufio.Reader` and no small line cap, because a long URL
+  must not disconnect it.
+- **An ask request is built before credential injection.** It goes to every client on the socket, and an injector can
+  write any header, so a list of headers to mask always misses one. `setupLogging` runs `receiveRequest` first and injects
+  into what the filter allowed. The redaction scan still comes last and sees the injected request. What is
+  logged before that scan - the `proxy.filter.decision` event, the entry of a refused request, the `UNANSWERED` line and
+  the debug line - takes its text from `redactForLog`, which scans once per request. The logged path is
+  `RedactionResult.Path`, redacted without the query. Do not parse it out of the redacted URL: a rule that also replaces
+  the `?` makes the rest of the query a part of the path.
+- **`Stop` closes the loggers only after the filter decisions in progress are logged.** `Server.deciding` is read-locked
+  from before the body capture to the log entry of a refusal, and `Stop` takes it after `AskServer.Close`. Without it most requests that a shutdown
+  cancels are missing from both logs. It is not held for the rest of a request, because a response can stream for hours.
+  `endSession` stops the proxy before it writes `session.end`, so that event counts them. A kept-alive connection
+  outlives `Stop`, so `Server.stopped`, guarded by the same lock, refuses what the filter would evaluate later, without
+  an entry. An intercepted CONNECT is still accepted then, and the requests inside it are refused.
+- **No socket write and no log write under the state lock.** One mutex guards peers, pending requests and `closed`;
+  under it the server changes state, caches a remembered decision, enqueues (`enqueueLocked`) and sets write deadlines,
+  and nothing else. The writer of a peer logs its overflow (`askPeer.stalled`). Each peer has a bounded queue
+  and one writer goroutine with a write deadline, and a peer that overflows or stalls is dropped. The queue has extra
+  room for the replay of all pending requests, whose number the sandbox chooses. A direct write under the lock lets one
+  client that stops reading block every `Ask` of the session. `Ask` checks `closed` and registers its entry under that
+  same lock, so an `Ask` that races `Close` returns `ErrAskClosed` instead of waiting for the full timeout.
+- **`Close` has one flush deadline, not one for each message.** It runs in the launch cleanup, and the sandbox chooses
+  how many requests are queued and how long they are. A new deadline for each write let a client that reads slowly hold
+  the exit for the whole queue. `Close` sets the deadline on every connection under the state lock, and
+  `extendWriteDeadline` changes nothing once `closed` is set, so a writer cannot move it. The cancellations go to
+  `askPeer.last` and not to the bounded queue, which no writer can empty while `Close` holds the lock.
+- **A key never crosses prompts.** `askPrompter` cancels the prompt on screen when its `resolved` arrives or its
+  session disconnects, calls `discardKeys` before it draws a prompt, and ignores keys for `askKeyGuard` after **every**
+  prompt it draws. A guard only after a cancelled or expired prompt let a double tap or a held key approve the request
+  behind an answered one. The guard has to be longer than the delay before a keyboard repeats a held key (500 to 660
+  ms), and a key inside it starts the **full** guard again: a key that goes down inside the guard repeats a full keyboard
+  delay later, so a shorter extension let that repeat decide. The guard
+  compares the time `readKeys` read the key (`askKey.at`), because a terminal that stops taking output holds up the loop
+  that handles it. The prompter sends a decision only for a real keypress: local expiry and a closed key channel send
+  nothing, and the proxy's own deadline produces `timeout`. A key pressed for request A that answers request B is an
+  approval nobody gave.
+- **A decision key is a whole key, not a byte.** The up arrow is `ESC [ A` and F4 is `ESC O S`, so read byte by byte
+  they allowed a request, F4 for the rest of the session. `readKeys` passes terminal input through `escapeFilter`,
+  which drops a sequence that is split between reads too. `askEscapeTimeout` ends a sequence, so a lone ESC does not
+  swallow the decision key that is pressed after it. A failed read ends the monitor (`errAskKeysEnded`), so the
+  proxy does not count one that cannot answer. A failed write ends it too (`errAskScreenGone`): `askScreen` keeps the
+  error and `run` checks it before it reads a key, or a key could answer a request nobody saw. `runMonitorTerminal`
+  ignores SIGPIPE for that: Go otherwise kills the process on a write to a closed stdout, with the terminal in raw mode.
+  A write to a pipe nobody reads never returns, so a `context.AfterFunc` restores the terminal and gives the signals
+  their default action back on the first cancel, and the next signal kills the process. `readKeys` drops a key when its
+  channel is full: raw mode makes Ctrl+C a byte, and a wait for room would leave it unread.
+- **A stalled `--json` consumer has to reach the proxy as a stalled peer.** `askManager` hands each event to its consumer
+  directly and stops reading the socket until it is taken. A queue in between, which the manager once had, keeps the
+  proxy counting a monitor nobody reads and lets the sandbox grow a host process without a limit. No event is sent under
+  `askManager.mu`, so `Decide` works in the meantime, and every send also waits on the context. `serveAskJSON` returns
+  on a cancel without waiting for a blocked write, or SIGTERM would not end the command.
+- **The manager ends every request it announced.** A killed proxy sends nothing, so when a connection drops
+  `askManager` emits `resolved`/`cancelled` for each open request and then the session's `disconnected` event. A
+  consumer that clears a label on `resolved` would otherwise keep it forever. `askEvent.Lost` marks such an event: the
+  proxy can have used an answer it did not confirm, so the TUI does not say that the answer was not used.
+- **The monitor reads no project config, with `--json` or without.** `projectSandboxRoot` and `jsonAskManager` resolve
+  the sandbox base through `configuredSandboxBase` (`SkipLocalConfig`). The project `.devsandbox.toml` is
+  sandbox-writable: an unparsable one would stop this host command, and a trust prompt would read the stdin that carries
+  decisions.
+- **Any sandbox-supplied string printed to a host terminal goes through `internal/termsafe`.** The TUI runs the
+  terminal in raw mode and once printed the request's method, host, path and headers verbatim, so a request could
+  redraw the approval prompt. `termsafe.Escape` (Cc and Cf become visible escapes, printable non-ASCII passes) and
+  `termsafe.Truncate` (by rune, never mid-character) wrap every request field, the session name and project, the
+  decision echo and the error paths in `cmd/devsandbox/proxy.go`. That includes an error string that wraps sandbox
+  input. The JSON front end has the same duty in another form: `encodeAskJSONLine` writes every Cc and Cf rune as
+  `\uXXXX`, because `encoding/json` escapes C0 only and a consumer can print the raw line. A decoder returns the
+  original runes, which is why `docs/proxy.md` tells consumers to escape decoded fields.
+  `devsandbox logs proxy` is the same case for a logged URL and both bodies: Go's HTTP server refuses a C0 control in a request target
   and passes a UTF-8 C1 in the query, and a body holds any byte. It uses `termsafe.EscapeControls`, which leaves
   `"` and `\` alone so that a JSON body stays readable.
 

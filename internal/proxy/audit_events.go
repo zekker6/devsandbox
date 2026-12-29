@@ -15,7 +15,10 @@ import (
 // The path field carries only the URL path component — the query string is
 // deliberately stripped because it can carry tokens. Use the host + method +
 // path as the queryable key.
-func (s *Server) emitFilterDecision(req *http.Request, decision FilterDecision) {
+//
+// redacted is the redactForLog result for req, or nil: a path can carry a
+// secret too, and the event goes to the log receivers.
+func (s *Server) emitFilterDecision(req *http.Request, redacted *RedactionResult, decision FilterDecision) {
 	if s == nil || s.dispatcher == nil {
 		return
 	}
@@ -39,7 +42,7 @@ func (s *Server) emitFilterDecision(req *http.Request, decision FilterDecision) 
 	fields := map[string]any{
 		"host":                host,
 		"method":              req.Method,
-		"path":                pathOnly(req.URL),
+		"path":                loggedPath(req.URL, redacted),
 		"rule_action":         string(decision.Action),
 		"default_action_used": decision.IsDefault,
 	}
@@ -58,6 +61,14 @@ func pathOnly(u *url.URL) string {
 		return ""
 	}
 	return u.Path
+}
+
+// loggedPath returns the path of u, without the secrets that redacted replaces.
+func loggedPath(u *url.URL, redacted *RedactionResult) string {
+	if redacted == nil {
+		return pathOnly(u)
+	}
+	return redacted.Path
 }
 
 // emitRedactionApplied sends a proxy.redaction.applied event for each match

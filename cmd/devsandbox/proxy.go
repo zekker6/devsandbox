@@ -2,37 +2,48 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"os"
 	"os/signal"
-	"sync"
+	"slices"
 	"syscall"
 	"time"
 
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
-	"devsandbox/internal/config"
-	"devsandbox/internal/fsutil"
 	"devsandbox/internal/proxy"
 	"devsandbox/internal/sandbox"
 	"devsandbox/internal/termsafe"
 )
 
-// errAskSocketStale is returned when nothing answers on the socket path. It is
-// the one failure auto-detection may read as "the file is left over": the
-// socket is unlinked and the monitor listens there itself.
-var errAskSocketStale = errors.New("failed to connect to ask server")
+// askKeyGuard is how long a prompt takes no key after it is drawn. A key that
+// arrives in that time was pressed for the prompt before it, or for none, and
+// starts the time again. It is longer than the usual delay before a keyboard
+// repeats a held key, 500 to 660 ms, so each repeat arrives inside it and a
+// held key is never a decision.
+const askKeyGuard = 750 * time.Millisecond
 
-// errAskPeerRejected is returned when something answered on the socket but did
-// not complete the handshake as a proxy. The socket is live and owned - by a
-// monitor already, or by a build that predates the hello - so it is left
-// alone.
-var errAskPeerRejected = errors.New("ask socket peer is not a devsandbox proxy")
+// askEscapeTimeout is the longest gap between two bytes of one escape
+// sequence. After it, an ESC was the key itself and the next byte is a key of
+// its own.
+const askEscapeTimeout = 500 * time.Millisecond
+
+// errAskKeysEnded ends the terminal monitor when its keyboard is gone. One that
+// stayed connected would count as a monitor for requests nobody can answer.
+var errAskKeysEnded = errors.New("the monitor stopped because it cannot read the terminal")
+
+// errAskScreenGone ends the terminal monitor when it cannot draw. A key would
+// answer a request the user never saw.
+var errAskScreenGone = errors.New("the monitor stopped because it cannot write to the terminal")
+
+// askKey is a key and the time it was read from the terminal.
+type askKey struct {
+	b  byte
+	at time.Time
+}
 
 func newProxyCmd() *cobra.Command {
 	cmd := &cobra.Command{
@@ -48,21 +59,19 @@ func newProxyCmd() *cobra.Command {
 }
 
 func newProxyMonitorCmd() *cobra.Command {
-	return &cobra.Command{
+	var opts monitorOptions
+	cmd := &cobra.Command{
 		Use:   "monitor [socket-path]",
 		Short: "Monitor and approve HTTP requests in ask mode",
 		Long: `Interactive terminal for approving/denying HTTP requests when proxy is running in ask mode.
 
-Can be started before or after the sandbox:
-  - Before: Creates the socket and waits for the sandbox to connect.
-  - After:  Connects to the sandbox's existing socket.
+The monitor and the sandbox sessions can start in any order. The monitor serves
+all sessions of this project at once, one prompt at a time, and finds a session
+that starts later. Each prompt names its session. Monitor and sandbox must be
+the same devsandbox version.
 
-Running more than one session of this project in ask mode: start the monitor
-first. A second session that finds another session's socket blocks every
-ask-mode request for its lifetime. The monitor serves all sessions at once, one
-prompt at a time. Monitor and sandbox must be the same devsandbox version.
-
-If no socket path is provided, it will be auto-detected from the current directory's sandbox.
+If no socket path is provided, the sessions are found from the current directory's sandbox.
+With a socket path, the monitor serves that one session and ends when it disconnects.
 
 Keys (instant response, no Enter needed):
   a - Allow this request
@@ -70,304 +79,455 @@ Keys (instant response, no Enter needed):
   s - Allow and remember for session
   n - Block and remember for session
 
-Requests that don't receive a response within 30 seconds are automatically rejected.`,
-		Example: `  # Auto-detect socket from current project (before or after sandbox)
+A request with no answer within the session's ask_timeout is blocked. A prompt
+leaves the screen when its request ends in another way. Each prompt ignores keys
+for the first 0.75 seconds. A key pressed in that time starts it again, so a key
+pressed or held down for one prompt does not answer the next one.
+
+With --json the monitor is a machine interface in place of the terminal UI. It
+writes one JSON object for each line to stdout (hello, session, request,
+resolved, error) and reads decisions from stdin, one for each line:
+  {"id":"<request id>","action":"allow"|"block","remember":true|false}
+It serves the sessions of all projects; --project limits it to the current
+project. With --observe it connects as an observer: it gets every event, does
+not read stdin and cannot answer. A request that only observers see waits for
+its ask_timeout and is then blocked.`,
+		Example: `  # All sessions of the current project
   devsandbox proxy monitor
 
-  # Explicit socket path (client mode only)
-  devsandbox proxy monitor /path/to/ask.sock`,
+  # One session, by its socket path
+  devsandbox proxy monitor /path/to/logs/proxy/.ask/<pid>.sock
+
+  # Events of all sessions of all projects as JSON lines, no decisions
+  devsandbox proxy monitor --json --observe`,
 		Args: cobra.MaximumNArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if err := opts.validate(args); err != nil {
+				return err
+			}
+			if opts.json {
+				ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+				defer stop()
+				return runProxyMonitorJSON(ctx, args, opts, cmd.InOrStdin(), cmd.OutOrStdout())
+			}
 			if len(args) > 0 {
-				return runProxyMonitor(args[0])
+				return runMonitorTerminal(newAskSocketManager(args[0], proxy.AskRoleMonitor))
 			}
 
-			sandboxBase, err := resolveSandboxBase()
+			root, err := projectSandboxRoot()
 			if err != nil {
 				return err
 			}
 
-			return connectOrServeMonitor(proxy.AskSocketPath(sandboxBase), sandboxBase, runProxyMonitor, runProxyMonitorServer)
+			return runMonitorTerminal(newAskManager(fixedAskRoots(root), proxy.AskRoleMonitor, askScanInterval))
 		},
 	}
+
+	cmd.Flags().BoolVar(&opts.json, "json", false, "Write events to stdout as JSON lines and read decisions from stdin")
+	cmd.Flags().BoolVar(&opts.observe, "observe", false, "With --json: get events only, do not read stdin and answer nothing")
+	cmd.Flags().BoolVar(&opts.project, "project", false, "With --json: serve only the sessions of the current project")
+
+	return cmd
 }
 
-// connectOrServeMonitor joins the sandbox listening on socketPath, or listens
-// there itself when the path is unused. Only a dial nobody answers means the
-// file is stale. Every other failure - a peer that is not a proxy, no
-// terminal - is reported as is, because unlinking a socket a running session
-// owns would cut that session off from its monitor.
-func connectOrServeMonitor(socketPath, sandboxBase string, connect func(string) error, serve func(string) error) error {
-	if _, err := os.Stat(socketPath); err == nil {
-		connectErr := connect(socketPath)
-		if !errors.Is(connectErr, errAskSocketStale) {
-			return connectErr
-		}
-		_ = os.Remove(socketPath)
-	}
-	return serve(sandboxBase)
-}
-
-// resolveSandboxBase returns the sandbox base path for the current directory's project.
-func resolveSandboxBase() (string, error) {
-	appCfg, _, projectDir, err := config.LoadConfig()
+// projectSandboxRoot returns the sandbox root of the current directory's
+// project.
+//
+// The project .devsandbox.toml is not read: the sandbox can write it, so it
+// could stop this host command with a file that does not parse, or open a
+// trust prompt that reads the stdin that carries decisions.
+func projectSandboxRoot() (string, error) {
+	home, err := os.UserHomeDir()
 	if err != nil {
 		return "", err
 	}
-
-	basePath := appCfg.Sandbox.BasePath
-	if basePath == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return "", err
-		}
-		basePath = sandbox.SandboxBasePath(home)
-	}
-
-	return sandbox.ResolveSandboxRoot(basePath, projectDir)
-}
-
-// dialAskSocket connects to the ask socket. A dial nothing answers is the
-// stale-socket signal auto-detection acts on.
-func dialAskSocket(socketPath string, timeout time.Duration) (net.Conn, error) {
-	conn, err := net.DialTimeout("unix", socketPath, timeout)
+	base, err := configuredSandboxBase(home)
 	if err != nil {
-		return nil, fmt.Errorf("%w at %s: %w\nMake sure the sandbox is running with --filter-default=ask", errAskSocketStale, socketPath, err)
+		return "", err
 	}
-	return conn, nil
+	projectDir, err := os.Getwd()
+	if err != nil {
+		return "", fmt.Errorf("failed to get current directory: %w", err)
+	}
+	return sandbox.ResolveSandboxRoot(base, projectDir)
 }
 
-// handshakeWithProxy runs the monitor's side of the ask handshake on a fresh
-// connection. initiator is true when the monitor dialed a running sandbox and
-// false when it accepted one.
-func handshakeWithProxy(conn net.Conn, dec *json.Decoder, enc *json.Encoder, initiator bool) error {
-	if err := proxy.AskHandshake(conn, dec, enc, proxy.AskRoleMonitor, initiator); err != nil {
-		return fmt.Errorf("%w: %w", errAskPeerRejected, err)
-	}
-	return nil
-}
-
-// decider shows one request and returns the user's answer to it.
-type decider func(*proxy.AskRequest) proxy.AskResponse
-
-// newDecider serializes prompts on the terminal: one request is shown at a
-// time, so the key pressed answers the request on screen and no other. A
-// listening monitor serves every session of the project at once and would
-// otherwise interleave their prompts.
+// askPrompter shows the requests of an event stream on the terminal, one at a
+// time, and sends a decision for the one on screen when a key answers it.
 //
-// The decision window is measured from the request's arrival, not from when
-// its prompt is drawn: the proxy's own deadline started when it sent the
-// request, and a request that waited behind another prompt for longer than
-// that has already been blocked. Drawing it with a fresh window would take an
-// answer the proxy discards.
-func newDecider(w io.Writer, keyChan <-chan byte) decider {
-	var mu sync.Mutex
-	return func(req *proxy.AskRequest) proxy.AskResponse {
-		deadline := time.Now().Add(askTimeout(req))
-		mu.Lock()
-		defer mu.Unlock()
-		return promptDecision(w, req, keyChan, deadline)
-	}
+// It never waits on the keyboard alone: the event stream is read while a
+// prompt is up, so a request that ended elsewhere takes its prompt down
+// before a key can answer it. Only a keypress is a decision. A prompt that
+// expires here sends nothing, because the proxy ends the request at the same
+// deadline by itself.
+type askPrompter struct {
+	w      io.Writer
+	keys   <-chan askKey
+	decide func(id string, action proxy.FilterAction, remember bool) error
+	guard  time.Duration
+
+	// queue holds the requests that wait for the screen.
+	queue   []askEvent
+	current *askEvent
+	// answered holds each request that got a key here until the proxy says how
+	// it ended.
+	answered map[string]askAnswer
+	// expired maps each request whose window closed here to its host until the
+	// proxy says how it ended.
+	expired     map[string]string
+	ignoreUntil time.Time
 }
 
-// askTimeout is how long the proxy waits for an answer to req.
-func askTimeout(req *proxy.AskRequest) time.Duration {
-	if req.Timeout > 0 {
-		return time.Duration(req.Timeout) * time.Second
-	}
-	return 30 * time.Second
+// askAnswer is a key's answer to a request.
+type askAnswer struct {
+	host     string
+	remember bool
 }
 
-// promptDecision shows req and returns the key that answers it, unless its
-// window closed before it reached the screen.
-func promptDecision(w io.Writer, req *proxy.AskRequest, keyChan <-chan byte, deadline time.Time) proxy.AskResponse {
-	if !time.Now().Before(deadline) {
-		emitf(w, "Request from %s expired before it could be shown (the sandbox already blocked it)\r\n", termsafe.Escape(req.Host))
-		return proxy.AskResponse{ID: req.ID, Action: proxy.FilterActionBlock}
-	}
-	displayRequest(w, req)
-	return getUserDecision(w, req, keyChan, deadline)
+// askScreen is the terminal the prompts are drawn on. It keeps the first write
+// error and writes nothing after it.
+type askScreen struct {
+	w   io.Writer
+	err error
 }
 
-// serveProxyConn answers the requests one proxy sends until the connection
-// ends. It returns the error that ended it; the caller decides whether that
-// was expected.
-func serveProxyConn(w io.Writer, dec *json.Decoder, enc *json.Encoder, decide decider) error {
+func (s *askScreen) Write(b []byte) (int, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	n, err := s.w.Write(b)
+	s.err = err
+	return n, err
+}
+
+// run serves events until the stream is closed. It returns an error when the
+// terminal takes no output.
+func (p *askPrompter) run(events <-chan askEvent) error {
+	screen := &askScreen{w: p.w}
+	p.w = screen
 	for {
-		var req proxy.AskRequest
-		if err := dec.Decode(&req); err != nil {
-			return err
+		if p.current == nil {
+			p.showNext()
+		}
+		// Before a key is read: the prompt may not be on the screen.
+		if screen.err != nil {
+			return fmt.Errorf("%w: %w", errAskScreenGone, screen.err)
 		}
 
-		resp := decide(&req)
-
-		if err := enc.Encode(&resp); err != nil {
-			return fmt.Errorf("failed to send response: %w", err)
+		// The window ends at the deadline the proxy put in the request, not
+		// some time after the prompt is drawn.
+		var expired <-chan time.Time
+		var timer *time.Timer
+		if p.current != nil {
+			timer = time.NewTimer(time.Until(p.current.Request.Deadline))
+			expired = timer.C
 		}
 
-		emit(w, "\r\n")
+		ended := false
+		select {
+		case ev, ok := <-events:
+			if ok {
+				p.handle(ev)
+			}
+			ended = !ok
+		case key, ok := <-p.keys:
+			if ok {
+				p.press(key)
+			} else {
+				p.keys = nil
+			}
+		case <-expired:
+			emit(p.w, "\r\n  Request timed out (auto-rejected)\r\n\r\n")
+			p.expire(p.current.Request)
+			p.current = nil
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		if ended {
+			return nil
+		}
 	}
 }
 
-// acceptSandboxes serves every session that dials listener until ctx is
-// cancelled, each on its own goroutine. Serving them one after another would
-// leave a session that connects while another is being answered waiting in
-// the backlog: its hello deadline would pass unanswered, and that session
-// would block every request for its lifetime.
-func acceptSandboxes(ctx context.Context, w io.Writer, listener net.Listener, decide decider) error {
-	var sessions sync.WaitGroup
+func (p *askPrompter) handle(ev askEvent) {
+	switch ev.Kind {
+	case askEventRequest:
+		p.queue = append(p.queue, ev)
+	case askEventResolved:
+		id := ev.Resolved.ID
+		if p.current != nil && p.current.Request.ID == id {
+			ended := outcomeText(ev.Resolved.Outcome)
+			if ev.Lost {
+				ended = "left the screen: the connection to its session was lost"
+			}
+			emitf(p.w, "\r\n  Request to %s %s\r\n\r\n", termsafe.Escape(p.current.Request.Host), ended)
+			p.current = nil
+			return
+		}
+		if answer, ok := p.answered[id]; ok {
+			delete(p.answered, id)
+			host := termsafe.Escape(answer.host)
+			switch {
+			case ev.Lost:
+				emitf(p.w, "\r\n  The connection was lost before the session confirmed your answer for %s. It may or may not have been used\r\n\r\n", host)
+			case !ev.Resolved.Self:
+				emitf(p.w, "\r\n  Your answer was not used: the request to %s %s\r\n\r\n", host, outcomeText(ev.Resolved.Outcome))
+			case answer.remember && !ev.Resolved.Remember:
+				emitf(p.w, "\r\n  Your answer for %s applies to this request only: its session does not remember decisions (cache_decisions = false)\r\n\r\n", host)
+			}
+			return
+		}
+		if host, ok := p.expired[id]; ok {
+			delete(p.expired, id)
+			// Another monitor can answer just before the window closes. The
+			// user was told of a timeout, so only another outcome is news.
+			if ev.Lost {
+				emitf(p.w, "\r\n  The connection was lost before the session confirmed that the request to %s timed out. Another monitor may have answered it\r\n\r\n", termsafe.Escape(host))
+			} else if ev.Resolved.Outcome == proxy.AskOutcomeAllow || ev.Resolved.Outcome == proxy.AskOutcomeBlock {
+				emitf(p.w, "\r\n  Request to %s %s\r\n\r\n", termsafe.Escape(host), outcomeText(ev.Resolved.Outcome))
+			}
+			return
+		}
+		p.queue = slices.DeleteFunc(p.queue, func(q askEvent) bool { return q.Request.ID == id })
+	default:
+		showMonitorEvent(p.w, ev)
+	}
+}
+
+// expire records a request the user was told has timed out.
+func (p *askPrompter) expire(req *proxy.AskRequest) {
+	if p.expired == nil {
+		p.expired = make(map[string]string)
+	}
+	p.expired[req.ID] = req.Host
+}
+
+// outcomeText says how a request ended that this monitor did not answer.
+func outcomeText(outcome proxy.AskOutcome) string {
+	switch outcome {
+	case proxy.AskOutcomeAllow:
+		return "was allowed by another monitor"
+	case proxy.AskOutcomeBlock:
+		return "was blocked by another monitor"
+	case proxy.AskOutcomeTimeout:
+		return "timed out (the sandbox blocked it)"
+	case proxy.AskOutcomeCancelled:
+		return "was cancelled (its session ended)"
+	default:
+		return "ended"
+	}
+}
+
+// showNext draws the next queued request that is still inside its window.
+func (p *askPrompter) showNext() {
+	for p.current == nil && len(p.queue) > 0 {
+		ev := p.queue[0]
+		p.queue = p.queue[1:]
+		if !time.Now().Before(ev.Request.Deadline) {
+			emitf(p.w, "Request from %s expired before it could be shown (the sandbox already blocked it)\r\n", termsafe.Escape(ev.Request.Host))
+			p.expire(ev.Request)
+			continue
+		}
+
+		p.discardKeys()
+		displayRequest(p.w, ev.Session, ev.Request)
+		emit(p.w, "Decision: ")
+		p.ignoreUntil = time.Now().Add(p.guard)
+		p.current = &ev
+	}
+}
+
+// discardKeys drops the keys pressed before the prompt about to be drawn.
+func (p *askPrompter) discardKeys() {
 	for {
-		conn, err := listener.Accept()
-		if err != nil {
-			if ctx.Err() != nil {
-				sessions.Wait()
+		select {
+		case _, ok := <-p.keys:
+			if !ok {
+				p.keys = nil
+				return
+			}
+		default:
+			return
+		}
+	}
+}
+
+// press takes one key. It answers the prompt on screen or nothing.
+//
+// The guard goes by the time the key was read, not by the time it is handled: a
+// terminal that stops taking output holds up this loop, and the key would wait
+// out the guard. It starts again from now, because the keys that are still
+// unread at the end of such a stall are read, and stamped, only then.
+func (p *askPrompter) press(key askKey) {
+	if p.current == nil {
+		return
+	}
+	if key.at.Before(p.ignoreUntil) {
+		p.ignoreUntil = time.Now().Add(p.guard)
+		return
+	}
+
+	var action proxy.FilterAction
+	var remember bool
+	var echo string
+	switch key.b {
+	case 'a', 'A', 'y', 'Y':
+		action, echo = proxy.FilterActionAllow, "✓ Allowed"
+	case 'b', 'B':
+		action, echo = proxy.FilterActionBlock, "✗ Blocked"
+	case 's', 'S':
+		action, remember, echo = proxy.FilterActionAllow, true, "✓ Allowed for session"
+	case 'n', 'N':
+		action, remember, echo = proxy.FilterActionBlock, true, "✗ Blocked for session"
+	default:
+		return
+	}
+
+	req := p.current.Request
+	p.current = nil
+	host := termsafe.Escape(req.Host)
+	err := p.decide(req.ID, action, remember)
+	ended := errors.Is(err, errAskUnknownRequest)
+	if err != nil && !ended {
+		emitf(p.w, "%c\r\nYour answer was not sent for %s: %s\r\n\r\n", key.b, host, errText(err))
+		return
+	}
+
+	if p.answered == nil {
+		p.answered = make(map[string]askAnswer)
+	}
+	p.answered[req.ID] = askAnswer{host: req.Host, remember: remember}
+	if ended {
+		// The request ended while its key was on the way. The event that says
+		// how is the next one of its session, and reports the unused answer.
+		emitf(p.w, "%c\r\n", key.b)
+		return
+	}
+	emitf(p.w, "%c\r\n%s: %s\r\n\r\n", key.b, echo, host)
+}
+
+// sessionLabel names a session on the terminal.
+func sessionLabel(session proxy.AskSession) string {
+	return termsafe.Escape(session.Name) + " (" + termsafe.Escape(session.Project) + ")"
+}
+
+// showMonitorEvent prints a session or error event.
+func showMonitorEvent(w io.Writer, ev askEvent) {
+	switch ev.Kind {
+	case askEventSession:
+		if ev.Connected {
+			emitf(w, "Session connected: %s\r\n\r\n", sessionLabel(ev.Session))
+		} else {
+			emitf(w, "\r\nSession disconnected: %s\r\n\r\n", sessionLabel(ev.Session))
+		}
+	case askEventError:
+		emitf(w, "\r\n%s\r\n\r\n", termsafe.Escape(ev.Message))
+	}
+}
+
+// serveMonitor runs m and answers the requests of its sessions on the
+// terminal, with the keys of keys, until m ends or w takes no output.
+func serveMonitor(ctx context.Context, w io.Writer, m *askManager, keys <-chan askKey) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() { done <- m.Run(ctx) }()
+
+	p := &askPrompter{w: w, keys: keys, decide: m.Decide, guard: askKeyGuard}
+	if err := p.run(m.Events()); err != nil {
+		cancel()
+		return errors.Join(err, <-done)
+	}
+	return <-done
+}
+
+// escapeFilter finds the bytes of escape sequences in terminal input. A
+// special key arrives as one, and its last byte is often a decision key: the
+// up arrow is ESC [ A and F4 is ESC O S.
+type escapeFilter struct {
+	state escapeState
+	// last is when the previous byte arrived.
+	last time.Time
+}
+
+type escapeState int
+
+const (
+	escapeNone escapeState = iota
+	// escapeStarted is the state after an ESC.
+	escapeStarted
+	// escapeBody is the state after ESC [ or ESC O, until the final byte.
+	escapeBody
+)
+
+// isKey reports whether b, which arrived at now, is a key of its own and not
+// part of an escape sequence.
+func (f *escapeFilter) isKey(b byte, now time.Time) bool {
+	if now.Sub(f.last) > askEscapeTimeout {
+		f.state = escapeNone
+	}
+	f.last = now
+
+	switch {
+	case b == 0x1b:
+		f.state = escapeStarted
+	case f.state == escapeNone:
+		return true
+	case f.state == escapeStarted && (b == '[' || b == 'O'):
+		f.state = escapeBody
+	case f.state == escapeStarted:
+		// ESC and one byte is that key with Alt.
+		f.state = escapeNone
+	case b >= 0x40 && b <= 0x7e && b != '[':
+		// "[" is in the range of the final bytes, but the Linux console sends
+		// F1 to F5 as ESC [ [ and a letter.
+		f.state = escapeNone
+	}
+	return false
+}
+
+// readKeys sends the keys read from r to keys, without the bytes of escape
+// sequences. It returns nil on Ctrl+C and an error when r ends. A key that finds
+// keys full is dropped: a wait for room would leave a later Ctrl+C unread.
+func readKeys(r io.Reader, keys chan<- askKey) error {
+	var filter escapeFilter
+	buf := make([]byte, 64)
+	for {
+		n, err := r.Read(buf)
+		now := time.Now()
+		for _, b := range buf[:n] {
+			if b == 3 { // Ctrl+C
 				return nil
 			}
-			return fmt.Errorf("accept failed: %w", err)
+			if filter.isKey(b, now) {
+				select {
+				case keys <- askKey{b: b, at: now}:
+				default:
+				}
+			}
 		}
-
-		sessions.Add(1)
-		go func() {
-			defer sessions.Done()
-			serveSandbox(ctx, w, conn, decide)
-		}()
+		if err != nil {
+			return fmt.Errorf("%w: %w", errAskKeysEnded, err)
+		}
 	}
 }
 
-// serveSandbox handles one accepted connection: whoever dialed has to prove
-// it is a proxy before it is shown a single request, and a refused peer is
-// dropped without an answer.
-func serveSandbox(ctx context.Context, w io.Writer, conn net.Conn, decide decider) {
-	// Close the connection on shutdown so a blocked decode unblocks.
-	stop := context.AfterFunc(ctx, func() { _ = conn.Close() })
+// runMonitorTerminal serves the sessions of m on the terminal in raw mode until
+// m ends or the user quits.
+func runMonitorTerminal(m *askManager) error {
+	if !term.IsTerminal(int(os.Stdin.Fd())) {
+		return fmt.Errorf("proxy monitor requires an interactive terminal (stdin is not a TTY)")
+	}
+
+	// Before raw mode, so that its deferred stop runs after the terminal is
+	// restored: a signal kills the process from then on.
+	sigCtx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
-	defer func() { _ = conn.Close() }()
 
-	encoder := json.NewEncoder(conn)
-	decoder := json.NewDecoder(conn)
-
-	if err := handshakeWithProxy(conn, decoder, encoder, false); err != nil {
-		if ctx.Err() == nil {
-			emitf(w, "\r\nRefused a connection: %s\r\n\r\n", errText(err))
-		}
-		return
-	}
-
-	emit(w, "Sandbox connected.\r\n\r\n")
-
-	err := serveProxyConn(w, decoder, encoder, decide)
-	if ctx.Err() != nil {
-		return
-	}
-	if !errors.Is(err, io.EOF) {
-		emitf(w, "\r\nConnection error: %s\r\n", errText(err))
-	}
-	emit(w, "\r\nSandbox disconnected. Waiting for next connection...\r\n\r\n")
-}
-
-func runProxyMonitorServer(sandboxBase string) error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return fmt.Errorf("proxy monitor requires an interactive terminal (stdin is not a TTY)")
-	}
-
-	socketDir := proxy.AskSocketDir(sandboxBase)
-	if err := os.MkdirAll(socketDir, 0o700); err != nil {
-		return fmt.Errorf("failed to create socket directory: %w", err)
-	}
-
-	lockPath := proxy.AskLockPath(sandboxBase)
-	lock, err := fsutil.TryFileLock(lockPath)
-	if err != nil {
-		return fmt.Errorf("another monitor already owns this socket: %w", err)
-	}
-	defer func() { _ = lock.Release() }()
-
-	socketPath := proxy.AskSocketPath(sandboxBase)
-	_ = os.Remove(socketPath) // Clean up any stale socket
-
-	listener, err := net.Listen("unix", socketPath)
-	if err != nil {
-		return fmt.Errorf("failed to create socket: %w", err)
-	}
-	defer func() {
-		_ = listener.Close()
-		_ = os.Remove(socketPath)
-	}()
-
-	// Set terminal to raw mode
-	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
-	if err != nil {
-		return fmt.Errorf("failed to set raw terminal mode: %w", err)
-	}
-	defer func() { _ = term.Restore(int(os.Stdin.Fd()), oldState) }()
-
-	// Shutdown coordination — cancel context instead of os.Exit so defers run
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-
-	// Keyboard input channel
-	keyChan := make(chan byte, 10)
-	go func() {
-		buf := make([]byte, 1)
-		for {
-			n, readErr := os.Stdin.Read(buf)
-			if readErr != nil || n == 0 {
-				return
-			}
-			if buf[0] == 3 { // Ctrl+C
-				cancel()
-				_ = listener.Close()
-				return
-			}
-			keyChan <- buf[0]
-		}
-	}()
-
-	// Signal handling
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		select {
-		case <-sigChan:
-			cancel()
-			_ = listener.Close()
-		case <-ctx.Done():
-		}
-	}()
-
-	out := os.Stdout
-	printHeader(out)
-	emit(out, "Waiting for sandbox to connect...\r\n\r\n")
-
-	// Serve sessions until shutdown (persists across sandbox restarts)
-	err = acceptSandboxes(ctx, out, listener, newDecider(out, keyChan))
-	if ctx.Err() != nil {
-		emit(out, "\r\nExiting monitor...\r\n")
-		return nil
-	}
-	return err
-}
-
-func runProxyMonitor(socketPath string) error {
-	if !term.IsTerminal(int(os.Stdin.Fd())) {
-		return fmt.Errorf("proxy monitor requires an interactive terminal (stdin is not a TTY)")
-	}
-
-	// Connect to the ask server
-	conn, err := dialAskSocket(socketPath, 2*time.Second)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = conn.Close() }()
-
-	encoder := json.NewEncoder(conn)
-	decoder := json.NewDecoder(conn)
-
-	// The socket path is per project, so what answered may be another
-	// session's proxy rather than the one this monitor was started for.
-	if err := handshakeWithProxy(conn, decoder, encoder, true); err != nil {
-		return fmt.Errorf("ask socket %s: %w", socketPath, err)
-	}
+	// A write to a closed pipe on stdout otherwise kills the process with the
+	// terminal in raw mode. Ignored, the write fails and ends the monitor.
+	signal.Ignore(syscall.SIGPIPE)
 
 	// Set terminal to raw mode for single-key input
 	oldState, err := term.MakeRaw(int(os.Stdin.Fd()))
@@ -376,53 +536,38 @@ func runProxyMonitor(socketPath string) error {
 	}
 	defer func() { _ = term.Restore(int(os.Stdin.Fd()), oldState) }()
 
-	// Shutdown coordination — cancel context instead of os.Exit so defers run
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
+	// Shutdown coordination - cancel context instead of os.Exit so defers run
+	ctx, cancel := context.WithCancelCause(sigCtx)
+	defer cancel(nil)
 
-	// Channel for keyboard input
-	keyChan := make(chan byte, 10)
+	// A write to a pipe that nobody reads holds up this function and its
+	// defers. The first Ctrl+C or signal still restores the terminal, and the
+	// next one kills the process.
+	context.AfterFunc(ctx, func() {
+		_ = term.Restore(int(os.Stdin.Fd()), oldState)
+		stop()
+	})
 
-	// Read keyboard in background goroutine
-	go func() {
-		buf := make([]byte, 1)
-		for {
-			n, err := os.Stdin.Read(buf)
-			if err != nil || n == 0 {
-				return
-			}
-			if buf[0] == 3 { // Ctrl+C
-				cancel()
-				_ = conn.Close()
-				return
-			}
-			keyChan <- buf[0]
-		}
-	}()
+	// Keyboard input channel
+	keyChan := make(chan askKey, 10)
+	go func() { cancel(readKeys(os.Stdin, keyChan)) }()
 
-	// Handle signals for graceful shutdown
-	sigChan := make(chan os.Signal, 1)
-	signal.Notify(sigChan, syscall.SIGINT, syscall.SIGTERM)
-	go func() {
-		select {
-		case <-sigChan:
-			cancel()
-			_ = conn.Close()
-		case <-ctx.Done():
-		}
-	}()
-
-	out := os.Stdout
+	out := &askScreen{w: os.Stdout}
 	printHeader(out)
+	// With no session, nothing more is written that could show the failure.
+	if out.err != nil {
+		return fmt.Errorf("%w: %w", errAskScreenGone, out.err)
+	}
 
-	// Read requests from the server
-	err = serveProxyConn(out, decoder, encoder, newDecider(out, keyChan))
+	err = serveMonitor(ctx, out, m, keyChan)
+	if cause := context.Cause(ctx); errors.Is(cause, errAskKeysEnded) {
+		return cause
+	}
 	if ctx.Err() != nil {
 		emit(out, "\r\nExiting monitor...\r\n")
 		return nil
 	}
-	emitf(out, "\r\nConnection closed: %s\r\n", errText(err))
-	return nil
+	return err
 }
 
 func printHeader(w io.Writer) {
@@ -431,7 +576,7 @@ func printHeader(w io.Writer) {
 	emit(w, "╠════════════════════════════════════════════════════════════════╣\r\n")
 	emit(w, "║  Waiting for requests...                                       ║\r\n")
 	emit(w, "║  Keys: [a]llow  [b]lock  [s]ession-allow  [n]ever-allow        ║\r\n")
-	emit(w, "║  Requests timeout after 30 seconds (auto-reject)               ║\r\n")
+	emit(w, "║  Unanswered requests are blocked at the ask_timeout            ║\r\n")
 	emit(w, "╚════════════════════════════════════════════════════════════════╝\r\n")
 	emit(w, "\r\n")
 }
@@ -457,18 +602,18 @@ func errText(err error) string {
 	return termsafe.Escape(err.Error())
 }
 
-// emit and emitf write monitor output. A failed write to the user's own
-// terminal has no remedy but stopping, and the connection loop stops by itself
-// when the peer goes away, so the error is dropped instead of being threaded
-// through every prompt.
+// emit and emitf write monitor output. The error is dropped here instead of
+// being threaded through every prompt: askScreen keeps it, and the prompt loop
+// stops on it.
 func emit(w io.Writer, s string) { _, _ = io.WriteString(w, s) }
 
 func emitf(w io.Writer, format string, a ...any) { _, _ = fmt.Fprintf(w, format, a...) }
 
-func displayRequest(w io.Writer, req *proxy.AskRequest) {
+func displayRequest(w io.Writer, session proxy.AskSession, req *proxy.AskRequest) {
 	emit(w, "┌──────────────────────────────────────────────────────────────────┐\r\n")
 	emitf(w, "│  %-64s│\r\n", cell("Request #"+req.ID, 64))
 	emit(w, "├──────────────────────────────────────────────────────────────────┤\r\n")
+	emitf(w, "│  Session: %-55s│\r\n", cell(session.Name+" ("+session.Project+")", 55))
 	emitf(w, "│  Method: %-56s│\r\n", cell(req.Method, 56))
 	emitf(w, "│  Host:   %-56s│\r\n", cell(req.Host, 56))
 	emitf(w, "│  Path:   %-56s│\r\n", cell(req.Path, 56))
@@ -489,53 +634,4 @@ func displayRequest(w io.Writer, req *proxy.AskRequest) {
 	emit(w, "├──────────────────────────────────────────────────────────────────┤\r\n")
 	emit(w, "│  [a]llow    [b]lock    [s]ession-allow    [n]ever-allow          │\r\n")
 	emit(w, "└──────────────────────────────────────────────────────────────────┘\r\n")
-}
-
-func getUserDecision(w io.Writer, req *proxy.AskRequest, keyChan <-chan byte, deadline time.Time) proxy.AskResponse {
-	timer := time.NewTimer(time.Until(deadline))
-	defer timer.Stop()
-
-	host := termsafe.Escape(req.Host)
-	emit(w, "Decision: ")
-
-	for {
-		select {
-		case key, ok := <-keyChan:
-			if !ok {
-				return proxy.AskResponse{ID: req.ID, Action: proxy.FilterActionBlock}
-			}
-			resp := proxy.AskResponse{ID: req.ID}
-
-			switch key {
-			case 'a', 'A', 'y', 'Y':
-				resp.Action = proxy.FilterActionAllow
-				emitf(w, "%c\r\n✓ Allowed: %s\r\n", key, host)
-				return resp
-
-			case 'b', 'B':
-				resp.Action = proxy.FilterActionBlock
-				emitf(w, "%c\r\n✗ Blocked: %s\r\n", key, host)
-				return resp
-
-			case 's', 'S':
-				resp.Action = proxy.FilterActionAllow
-				resp.Remember = true
-				emitf(w, "%c\r\n✓ Allowed for session: %s\r\n", key, host)
-				return resp
-
-			case 'n', 'N':
-				resp.Action = proxy.FilterActionBlock
-				resp.Remember = true
-				emitf(w, "%c\r\n✗ Blocked for session: %s\r\n", key, host)
-				return resp
-
-			default:
-				continue
-			}
-
-		case <-timer.C:
-			emit(w, "\r\n  Request timed out (auto-rejected)\r\n")
-			return proxy.AskResponse{ID: req.ID, Action: proxy.FilterActionBlock}
-		}
-	}
 }

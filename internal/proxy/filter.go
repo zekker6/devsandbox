@@ -282,14 +282,13 @@ func (e *FilterEngine) getMatchTarget(req *http.Request, scope FilterScope) stri
 
 // RequestHost returns the authority the request will actually be sent to.
 //
-// req.URL.Host is that authority; req.Host is only the client's Host header. On
-// the MITM path goproxy rebuilds req.URL from the CONNECT target and leaves
-// req.Host as the tunneled request spelled it, while the transport dials
-// req.URL.Host - so a sandbox sending `CONNECT evil.example.com:443` with
-// `Host: allowed.example.com` matched every host-scoped rule against the name it
-// was not contacting. Everything that decides or records where a request went
-// has to read the same field, or the decision describes a different destination
-// than the connection.
+// req.URL.Host is that authority, because the transport dials it. In an
+// intercepted tunnel goproxy fills it from the inner request - its absolute
+// target or its Host header - and from the CONNECT target only when the inner
+// request names no host. So `CONNECT a:443` with `Host: b` inside is dialed, and
+// must be matched, as b. Everything that decides or records where a request
+// went has to read the same field, or the decision describes a different
+// destination than the connection.
 func RequestHost(req *http.Request) string {
 	if req == nil {
 		return ""
@@ -313,10 +312,10 @@ var defaultSchemePorts = map[string]string{"http": "80", "https": "443"}
 // case-sensitive half of a URL; the host half is not, and treating the whole
 // string as case-sensitive let the host half inherit the wrong rule.
 //
-// The scheme's default port is dropped for the same reason. On the MITM path
-// req.URL is always rebuilt from the CONNECT target, which carries a port, so
-// every HTTPS request arrived here spelled "https://host:443/..." and no rule
-// written the way the docs write them could ever match one.
+// The scheme's default port is dropped for the same reason. An intercepted
+// request carries it when the client's Host header does, so the same resource
+// arrives here as "https://host:443/..." and as "https://host/...", and a rule
+// has to match both.
 func canonicalizeURL(u *url.URL) string {
 	if u == nil {
 		return ""
@@ -432,15 +431,17 @@ func requestCacheKey(req *http.Request) string {
 }
 
 // CacheDecision stores a decision for future requests to the same host and
-// port. key is a decisionCacheKey.
-func (e *FilterEngine) CacheDecision(key string, action FilterAction) {
+// port. key is a decisionCacheKey. It reports whether the decision is kept:
+// cache_decisions can be off.
+func (e *FilterEngine) CacheDecision(key string, action FilterAction) bool {
 	if !e.config.IsCacheEnabled() {
-		return
+		return false
 	}
 
 	e.cacheMu.Lock()
 	defer e.cacheMu.Unlock()
 	e.decisionCache[key] = action
+	return true
 }
 
 // getCachedDecision retrieves the cached decision for a decisionCacheKey.
