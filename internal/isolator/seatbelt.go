@@ -17,6 +17,7 @@ import (
 	"devsandbox/internal/notice"
 	"devsandbox/internal/proxyenv"
 	"devsandbox/internal/sandbox"
+	"devsandbox/internal/sandbox/mounts"
 	"devsandbox/internal/sandbox/tools"
 	"devsandbox/internal/seatbelt"
 )
@@ -73,8 +74,13 @@ func (s *SeatbeltIsolator) ValidateConfig(cfg *sandbox.Config, app *config.Confi
 	if mode := nativeGitMode(cfg); mode != "readonly" && mode != "disabled" {
 		return errors.New("seatbelt supports git mode readonly or disabled; readwrite credential sharing is not supported")
 	}
-	if cfg.MountsConfig != nil && len(cfg.MountsConfig.Rules()) != 0 {
-		return errors.New("seatbelt does not support sandbox.mounts; it restricts paths but cannot remap them")
+	if cfg.MountsConfig != nil {
+		for _, rule := range cfg.MountsConfig.Rules() {
+			if rule.Mode != mounts.ModeReadOnly && rule.Mode != mounts.ModeHidden {
+				return fmt.Errorf("seatbelt supports sandbox.mounts rules with mode readonly or hidden; rule %q has mode %s, "+
+					"which needs a second view of the path", rule.Pattern, rule.Mode)
+			}
+		}
 	}
 	if cfg.DefaultMountMode == "readwrite" {
 		return errors.New("seatbelt does not support overlay.default=readwrite; use split, overlay, tmpoverlay, or readonly")
@@ -155,10 +161,13 @@ func (s *SeatbeltIsolator) Run(ctx context.Context, cfg *RunConfig) error {
 	if err != nil {
 		return fmt.Errorf("seatbelt policy: %w", err)
 	}
+	cmd := nativeCommand(ctx, cfg, profile, plan.env)
+	if err := nativeCommandFits(cmd, profile, plan.policy); err != nil {
+		return err
+	}
 	if err := seatbelt.Check(ctx, profile); err != nil {
 		return err
 	}
-	cmd := nativeCommand(ctx, cfg, profile, plan.env)
 	// Native processes have no namespace PID. Do not invoke the Linux
 	// OnSandboxStart callback, which installs procfs-based port forwarding.
 	return runNativeCommand(cmd, cfg.OnNativeStart)
@@ -178,6 +187,28 @@ func nativeCommand(ctx context.Context, cfg *RunConfig, profile string, env map[
 	}
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
 	return cmd
+}
+
+// macOS refuses an exec whose arguments and environment exceed ARG_MAX (1 MiB),
+// and the profile is one argument. The margin is for what the kernel adds.
+const nativeArgMax = 1<<20 - 16<<10
+
+// nativeCommandFits names the cause before exec answers "argument list too
+// long": the profile grows with every protected path.
+func nativeCommandFits(cmd *exec.Cmd, profile string, policy seatbelt.Policy) error {
+	size := 0
+	for _, list := range [][]string{cmd.Args, cmd.Env} {
+		for _, s := range list {
+			size += len(s) + 1 + 8 // the string, its terminator and its pointer
+		}
+	}
+	if size <= nativeArgMax {
+		return nil
+	}
+	return fmt.Errorf("seatbelt policy does not fit on a command line: the command needs %d bytes and macOS accepts %d. "+
+		"The policy is %d bytes: %d hidden paths, %d write-protected paths and %d read-only paths. "+
+		"Each hidden .env file and each sandbox.mounts match adds rules; move unused ones out of the project or narrow the patterns",
+		size, nativeArgMax, len(profile), len(policy.DenyRead), len(policy.DenyWrite), len(policy.ReadOnly))
 }
 
 // toolHome is the home that tools generate into. Their generated files go
@@ -236,8 +267,13 @@ func prepareNative(run *RunConfig) (_ *nativePlan, retErr error) {
 			Writable: []string{cfg.ProjectDir, cfg.SandboxHome},
 			Network:  true, HideEnvFiles: cfg.HideEnvFiles,
 			ProtectConfig: cfg.ConfigVisibility != "readwrite", ConfigHidden: cfg.ConfigVisibility == "hidden",
+			DenialTag: "devsandbox-" + cfg.ProjectName,
 		},
 		env: nativeBaseEnv(cfg),
+	}
+	if run.AppCfg != nil {
+		p.policy.LocalBinding = run.AppCfg.Sandbox.Seatbelt.IsLocalBindingAllowed()
+		p.policy.Trustd = run.AppCfg.Sandbox.Seatbelt.IsTrustdAllowed()
 	}
 	if err := os.Mkdir(p.toolHome(), 0o700); err != nil {
 		return nil, err
@@ -269,6 +305,9 @@ func prepareNative(run *RunConfig) (_ *nativePlan, retErr error) {
 		return nil, err
 	}
 	if err := p.prepareGit(cfg); err != nil {
+		return nil, err
+	}
+	if err := p.applyMountRules(cfg); err != nil {
 		return nil, err
 	}
 	if err := p.protectProjectFiles(cfg.ProjectDir); err != nil {

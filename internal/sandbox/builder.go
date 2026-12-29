@@ -1083,7 +1083,7 @@ func (b *Builder) sandboxWritableRoots() []string {
 	return cmdpattern.ResolveRoots(roots)
 }
 
-// symlinkEscape reports whether path leaves one of roots through a symlink that
+// SymlinkEscape reports whether path leaves one of roots through a symlink that
 // lies inside that root, returning the link and where the path ends up.
 //
 // A mount rule authorizes the paths its pattern matches. A symlink at such a
@@ -1094,7 +1094,7 @@ func (b *Builder) sandboxWritableRoots() []string {
 // tree reaches nothing the sandbox did not already have. The root itself is not
 // a link the sandbox can plant, so a project reached through a symlinked path
 // is not an escape.
-func symlinkEscape(path string, roots []string) (link, target, root string, err error) {
+func SymlinkEscape(path string, roots []string) (link, target, root string, err error) {
 	resolved, links, err := followedSymlinks(path)
 	if err != nil {
 		return "", "", "", err
@@ -1204,7 +1204,7 @@ func (b *Builder) applyMountRuleSet(engine *mounts.Engine, expandedPaths map[str
 		// A hidden rule is followed wherever it leads: it only ever masks. Every
 		// other mode makes the target readable or writable inside the sandbox.
 		if rule.Mode != mounts.ModeHidden {
-			link, target, root, err := symlinkEscape(path, writableRoots)
+			link, target, root, err := SymlinkEscape(path, writableRoots)
 			if err != nil {
 				if !os.IsNotExist(err) && b.err == nil {
 					b.err = fmt.Errorf("apply mount rule %q: %w", rule.Pattern, err)

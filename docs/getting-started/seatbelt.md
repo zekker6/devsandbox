@@ -34,7 +34,7 @@ Linux tests can compile both Darwin architectures, but cannot validate macOS enf
 
 ## Files and private home
 
-System roots and selected tool sources are readable. The root directory `/` itself is readable for macOS dyld/libignition startup; this permits listing its entries, not recursively reading their contents. Without that literal-directory grant, the preflight can abort before `/usr/bin/true` starts. The project and a private native `HOME` are writable, subject to the denials below. The rest of your host home is not generally accessible. Selected host tool sources remain accessible read-only at their original paths so absolute shebangs can find their interpreters.
+System roots and selected tool sources are readable. The system roots include `/usr`, `/opt/homebrew`, `/Library/Frameworks`, `/nix/store` and `/nix/var/nix/profiles`. The root directory `/` itself is readable for macOS dyld/libignition startup; this permits listing its entries, not recursively reading their contents. Without that literal-directory grant, the preflight can abort before `/usr/bin/true` starts. The project and a private native `HOME` are writable, subject to the denials below. The rest of your host home is not generally accessible. Selected host tool sources remain accessible read-only at their original paths so absolute shebangs can find their interpreters.
 
 Ancestors of explicitly readable or writable paths permit metadata queries so tools such as Git can resolve absolute paths. For example, a project under `/Users/name/projects/repo` permits metadata queries on `/Users`, `/Users/name`, and `/Users/name/projects`. These literal grants do not permit listing those directories, reading sibling files, or writing outside the existing writable roots. Read hiding explicitly denies metadata as well as contents, including for ancestors of nested tool-source grants. This covers denied host paths, hidden `.env` paths, and hidden `.devsandbox.toml` paths. Seatbelt's operation-specific rules take precedence over operation-class rules, so a broad `file-read*` denial alone does not counter an explicit metadata grant.
 
@@ -52,15 +52,29 @@ File bindings requested as overlays become read-only, matching the existing buil
 
 Read-only installations such as `~/.local/bin` and Claude's installed binaries use host-backed links instead of payload copies. Under the default `split` mode, existing mise versions are also linked read-only into the private data directory; missing host versions are seeded on later launches. Existing private version directories are preserved, and newly installed sandbox-only versions remain private and writable. Configuration and writable state are still copied. Explicit `overlay` and `tmpoverlay` modes retain their copy behavior for mise data.
 
-Shared installations reflect host changes, so removing a host version can leave its link unusable. Persistent copies do not merge later host changes and can still consume significant disk space. This is not overlay copy-on-write storage.
+Shared installations reflect host changes, so removing a host version can leave its link unusable. Persistent copies do not merge later host changes. On APFS a copy is a copy-on-write clone of the host file, so it uses disk space only after one side changes. On another file system, or across volumes, the files are copied and can use significant disk space.
 
 `.env` hiding and `.devsandbox.toml` visibility use policy denials rather than empty-file masks. A denied file returns a permission error instead of reading as an empty file. Matching is case-insensitive. Existing protected project symlinks also protect their resolved targets; an unresolvable protected path aborts the launch. The settings remain [`hide_env_files` and `config_visibility`](../configuration.md#sandbox-settings); disabling hiding deliberately exposes those secrets.
 
 The child environment is scrubbed rather than inherited wholesale. The proxy credential is passed in the environment, never in process arguments. Seatbelt reserves `HOME`, `PATH`, `TMPDIR`, `SHELL`, and variables starting with `XDG_`, `DEVSANDBOX`, `DYLD_`, or `GIT_`; attempts to override them through environment passthrough, explicit environment settings, or extra proxy variables fail.
 
+## Custom mounts
+
+Seatbelt restricts a path where it is. It cannot show a path at another place or keep a second copy of it, so two of the [mount modes](../sandboxing.md#custom-mounts) apply and the other three stop the launch:
+
+| Mode | Native behavior |
+| --- | --- |
+| `readonly` | The matched host path is readable at its own location and cannot be written. Inside the project, the rule makes the path read-only. |
+| `hidden` | The matched path cannot be read or written. A directory match hides everything below it. |
+| `readwrite`, `overlay`, `tmpoverlay` | Rejected. |
+
+A rule for `~/.config/myapp` makes `/Users/you/.config/myapp` readable. It does not copy the directory into the private home, so a tool that looks below `$HOME` does not find it. Give the tool the host path.
+
+A `readonly` rule is not applied to a symlink in the project or the private home that leads out of that directory. Sandboxed code can plant such a link, so devsandbox skips the rule and reports it. A `hidden` rule follows the link and hides the target too. A rule that matches a directory which contains the sandbox state stops the launch. `~/**` is such a rule with the default sandbox location.
+
 ## Git
 
-The default `readonly` mode prepares sanitized, read-only metadata snapshots for repositories discovered beneath the project at launch, including registered linked worktrees and nested regular repositories. Linked worktrees use their own HEAD and index with the shared repository metadata. Original metadata remains inaccessible. Snapshot refs are fixed at launch, so host commits and ref changes do not appear until the next launch.
+The default `readonly` mode prepares sanitized, read-only metadata snapshots for repositories discovered beneath the project at launch, including registered linked worktrees and nested regular repositories. On APFS a snapshot shares its data with the repository, so a large object store adds almost no launch time or disk space. Linked worktrees use their own HEAD and index with the shared repository metadata. Original metadata remains inaccessible. Snapshot refs are fixed at launch, so host commits and ref changes do not appear until the next launch.
 
 A protected `git` command wrapper chooses the snapshot for each invocation, including `git -C`. It does not export a project-wide `GIT_DIR` or `GIT_WORK_TREE`, so changing into a nested repository selects that repository rather than the outer one. Fresh `git init` and `git clone` operations are not redirected into an existing snapshot. Credential sections, embedded remote URL credentials, and repository config includes are removed from the snapshots; per-worktree config is sanitized too.
 
@@ -70,24 +84,53 @@ Use `git` through the supplied PATH. Absolute Git paths, clients that inspect `.
 
 ## Network and macOS services
 
-The workload cannot bind or listen on IP ports. Unix socket bind, connect, and accept operations are allowed only beneath the private `$TMPDIR` and `$XDG_RUNTIME_DIR`. Tools can use these directories for local IPC without gaining access to host SSH-agent or Docker sockets. Symlinks do not authorize socket targets outside those roots. Mach services remain denied, including Keychain access, GUI `open` and AppleEvents integrations.
+By default the workload cannot bind or listen on IP ports. Unix socket bind, connect, and accept operations are allowed only beneath the private `$TMPDIR` and `$XDG_RUNTIME_DIR`. Tools can use these directories for local IPC without gaining access to host SSH-agent or Docker sockets. Symlinks do not authorize socket targets outside those roots. Mach services are denied, including Keychain access, GUI `open` and AppleEvents integrations. The one exception is the directory service that answers user and group lookups, so `whoami` and `getpwuid` work. That service does not resolve host names. Named POSIX semaphores are allowed, because Python `multiprocessing` needs them. They share one namespace with host programs of the same user.
 
-Without proxy mode, ordinary outbound IP connections are allowed. This is not an outbound destination filter and can include host loopback or LAN services.
+Without proxy mode, ordinary outbound IP connections and host name lookups are allowed. This is not an outbound destination filter and can include host loopback or LAN services.
 
-With `--proxy`, the policy permits direct outbound IPv4 TCP only to the actual authenticated proxy port on localhost. IPv6 and UDP remain denied, including on that port. It does not permit every loopback port. The proxy runs outside the sandbox and still applies its own [destination filters](../proxy.md#http-filtering). Without a restrictive filter, destinations blocked as direct connections may remain reachable through the proxy. Use `--filter-default=block` and allow rules if you need a destination allowlist.
+With `--proxy`, the policy permits direct outbound IPv4 TCP only to the actual authenticated proxy port on localhost. IPv6 and UDP remain denied, including on that port. It does not permit every loopback port, and it does not permit host name lookups. A proxy client sends the name to the proxy, so a program that resolves a name itself fails. The proxy runs outside the sandbox and still applies its own [destination filters](../proxy.md#http-filtering). Without a restrictive filter, destinations blocked as direct connections may remain reachable through the proxy. Use `--filter-default=block` and allow rules if you need a destination allowlist.
 
-Node and OpenSSL-based clients may work with the exported CA environment variables. Clients that require macOS `trustd` or other denied services can fail even when the CA file is readable. There is no weaker-policy opt-out for those services; use another backend if your client needs them.
+A JVM opens dual-stack sockets by default and reaches `127.0.0.1` as `::ffff:127.0.0.1`, which the proxy rule does not match. If you point a JVM at the proxy, also set `-Djava.net.preferIPv4Stack=true`.
+
+Node and OpenSSL-based clients work with the exported CA environment variables and need no more than the default policy.
+
+### Opt-in settings
+
+Two settings widen the policy. Both are off by default, because each one opens a path that does not go through the proxy:
+
+```toml
+[sandbox.seatbelt]
+allow_local_binding = true
+allow_trustd = true
+```
+
+`allow_local_binding` lets the workload listen on loopback ports and connect to every loopback port. A dev server, Go's `httptest` and most test suites need it. In proxy mode the workload can then reach every service on your host's loopback interface directly. The rule names `localhost`, and Seatbelt can also match a listener on all interfaces with that name. If other machines must not reach a port that the workload opens, use the macOS firewall. A dual-stack socket that binds `127.0.0.1` is refused. Bind `::1`, or use an IPv4 socket.
+
+`allow_trustd` lets the workload ask the macOS trust service to verify certificates. Go programs such as `gh` and `terraform` verify TLS through it, and so does each client that uses the system trust store. The trust service fetches revocation data for the workload, and those requests do not go through the proxy. With MITM in proxy mode, the system verifier must also trust the proxy CA. On macOS, Go [does not read `SSL_CERT_FILE`](https://pkg.go.dev/crypto/x509#SystemCertPool).
+
+## Finding what the policy denied
+
+A denied operation fails with `Operation not permitted` and no other detail. macOS writes each denial to the system log, and devsandbox tags the denials of the default rule with the sandbox name. Start this command in a second terminal on the host, then repeat the operation that failed:
+
+```sh
+log stream --style compact --predicate 'eventMessage CONTAINS "devsandbox-my-app-1a2b3c4d-seatbelt"'
+```
+
+The tag is `devsandbox-` and the sandbox name, which is the value of `DEVSANDBOX_PROJECT` inside the sandbox. Each line names the process, the operation and its target. A path that devsandbox hides on purpose, such as an `.env` file, is logged without the tag.
 
 ## Unsupported features and lifecycle
 
 Seatbelt rejects settings it cannot enforce rather than silently ignoring them:
 
-- Custom mounts and remapping outside the private home.
+- Mount rules with mode `readwrite`, `overlay` or `tmpoverlay`, and remapping outside the private home. See [Custom mounts](#custom-mounts).
 - Memory, CPU or process caps under `[sandbox.resources]`.
 - Port forwarding, including `port_forwarding.auto_detect`.
 - Global or per-tool `readwrite` mount modes and multi-layer tool overlays.
 - Creating worktrees with `--worktree`, arbitrary gitdir indirection, and Git `readwrite` credential sharing.
 - A second native session for the same project while one is running.
+- A policy that does not fit on a macOS command line, which has a limit of 1 MiB. Each hidden file and each mount rule match adds rules. The error gives the counts.
+
+A program that applies its own Seatbelt sandbox does not work in this backend. macOS does not let a sandboxed process apply a second profile, so `sandbox-exec` exits with status 71 and `sandbox_apply: Operation not permitted`. The Codex CLI, Claude Code with its sandbox on, Bazel and `swift build` do this. Turn off the inner sandbox where the tool has a switch, for example `swift build --disable-sandbox`.
 
 Optional active integrations, host-terminal integrations and shared-temp integrations are detached with an informational notice. Explicit requests for unsupported integrations fail. This includes host socket integrations rather than offering the filtered terminal proxies available on other backends.
 

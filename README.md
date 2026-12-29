@@ -147,7 +147,7 @@ DX is the headline; isolation is the floor. The defaults are tuned so an agent i
 
 ### Resource access defaults
 
-The table describes bwrap and container backends. [Seatbelt](docs/getting-started/seatbelt.md) uses policy denials instead of file masks, a private home, and per-repository read-only Git snapshots. It permits private Unix sockets but denies IP listeners, host sockets and Mach services, and rejects resource caps and host credential sharing.
+The table describes bwrap and container backends. [Seatbelt](docs/getting-started/seatbelt.md) uses policy denials instead of file masks, a private home, and per-repository read-only Git snapshots. It permits private Unix sockets but by default denies IP listeners, host sockets and Mach services other than user lookup, and rejects resource caps and host credential sharing.
 
 | Resource | Default Access |
 | --- | --- |
@@ -497,8 +497,8 @@ The second stays quiet until a command fails on something the sandbox blocks - a
 
 - Explicit-only native backend using deprecated `sandbox-exec` and unsupported SBPL policies; actual enforcement needs macOS validation
 - Native startup permits root-directory reads, read-only system-selector checks and named page-size queries, not recursive host-file access or unrestricted sysctl reads. Ancestors of permitted project and tool paths allow metadata queries, not directory listings. Hidden paths have explicit metadata denials.
-- No IP listeners, host sockets, Mach services, host Keychain, GUI integrations or SSH-agent attachment; Unix sockets work in the private temporary and runtime directories
-- No resource caps, custom mounts, port forwarding, `--worktree` creation or concurrent native sessions per project; existing linked worktrees support read-only Git
+- No host sockets, host Keychain, GUI integrations or SSH-agent attachment; Unix sockets work in the private temporary and runtime directories. Loopback listeners and the certificate trust service are opt-in
+- Mount rules apply in `readonly` and `hidden` mode only. No resource caps, port forwarding, `--worktree` creation or concurrent native sessions per project; existing linked worktrees support read-only Git
 - Read-only installations are shared where possible; copied writable state can still use substantial disk space and does not merge later host changes
 - Apple developer-directory selection is resolved on the host and passed into the sandbox automatically, without granting access to additional toolchain paths
 - Native launches appear in `devsandbox sessions`, with forwarding marked unavailable

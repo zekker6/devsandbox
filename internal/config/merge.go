@@ -139,6 +139,14 @@ func mergeConfigs(base, overlay *Config) *Config {
 		result.Sandbox.Docker.Resources.CPUs = overlay.Sandbox.Docker.Resources.CPUs
 	}
 
+	// Sandbox Seatbelt settings
+	if overlay.Sandbox.Seatbelt.AllowLocalBinding != nil {
+		result.Sandbox.Seatbelt.AllowLocalBinding = overlay.Sandbox.Seatbelt.AllowLocalBinding
+	}
+	if overlay.Sandbox.Seatbelt.AllowTrustd != nil {
+		result.Sandbox.Seatbelt.AllowTrustd = overlay.Sandbox.Seatbelt.AllowTrustd
+	}
+
 	// Sandbox resource limits (backend-neutral)
 	if overlay.Sandbox.Resources.Memory != "" {
 		result.Sandbox.Resources.Memory = overlay.Sandbox.Resources.Memory

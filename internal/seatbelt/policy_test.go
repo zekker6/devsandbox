@@ -4,6 +4,7 @@ import (
 	"context"
 	"reflect"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -138,38 +139,123 @@ func TestProfileWritableRootCannotBeReplaced(t *testing.T) {
 	}
 }
 
+// networkRules returns every rule that creates a socket or lets one be used.
+func networkRules(profile string) []string {
+	var rules []string
+	for line := range strings.SplitSeq(profile, "\n") {
+		if strings.HasPrefix(line, "(allow network-") || strings.HasPrefix(line, "(allow system-socket") {
+			rules = append(rules, line)
+		}
+	}
+	return rules
+}
+
 func TestProfileNetwork(t *testing.T) {
+	const (
+		anyIP    = `(allow network-outbound (remote ip "*:*"))`
+		lookups  = `(allow network-outbound (literal "/private/var/run/mDNSResponder") (literal "/var/run/mDNSResponder"))`
+		unix     = `(allow system-socket (socket-domain AF_UNIX))`
+		bind     = `(allow network-bind network-inbound (local ip "localhost:*"))`
+		loopback = `(allow network-outbound (remote ip "localhost:*"))`
+	)
+	proxy := func(port string) string {
+		return `(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp "localhost:` + port + `")))`
+	}
 	for _, tc := range []struct {
 		name string
 		p    Policy
-		want string
+		want []string
 	}{
-		{"off", Policy{}, ""},
-		{"outbound", Policy{Network: true}, `(allow network-outbound (remote ip "*:*"))`},
-		{"proxy", Policy{Network: true, ProxyPort: 8080}, `(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp "localhost:8080")))`},
-		{"lowest", Policy{Network: true, ProxyPort: 1}, `(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp "localhost:1")))`},
-		{"highest", Policy{Network: true, ProxyPort: 65535}, `(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp "localhost:65535")))`},
+		{"off", Policy{}, nil},
+		{"outbound", Policy{Network: true}, []string{unix, anyIP, lookups}},
+		// A lookup would go around the proxy, so proxy mode has no resolver socket.
+		{"proxy", Policy{Network: true, ProxyPort: 8080}, []string{proxy("8080")}},
+		{"lowest", Policy{Network: true, ProxyPort: 1}, []string{proxy("1")}},
+		{"highest", Policy{Network: true, ProxyPort: 65535}, []string{proxy("65535")}},
+		{"local binding", Policy{Network: true, LocalBinding: true}, []string{unix, anyIP, lookups, bind, loopback}},
+		{"proxy local binding", Policy{Network: true, ProxyPort: 8080, LocalBinding: true}, []string{proxy("8080"), bind, loopback}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := mustProfile(t, tc.p)
-			if tc.want == "" {
-				if strings.Contains(profile, "(allow network-") {
-					t.Fatal("network granted while disabled")
-				}
-			} else if !strings.Contains(profile, tc.want+"\n") || strings.Count(profile, "(allow network-") != 1 {
-				t.Fatalf("expected only network rule %s", tc.want)
+			if got := networkRules(profile); !reflect.DeepEqual(got, tc.want) {
+				t.Fatalf("network grants = %q, want %q", got, tc.want)
 			}
-			for _, forbidden := range []string{"network-bind", "network-inbound", "unix-socket", "system-socket", "mach-lookup"} {
-				if strings.Contains(profile, forbidden) {
-					t.Errorf("unexpected grant: %s", forbidden)
-				}
+			if strings.Contains(profile, "trustd") {
+				t.Error("trust service granted without the opt-in")
 			}
 		})
 	}
-	for _, p := range []Policy{{ProxyPort: -1}, {Network: true, ProxyPort: 65536}, {ProxyPort: 8080}} {
+	for _, p := range []Policy{{ProxyPort: -1}, {Network: true, ProxyPort: 65536}, {ProxyPort: 8080}, {LocalBinding: true}} {
 		if profile, err := p.Profile(); err == nil || profile != "" {
 			t.Errorf("invalid policy %+v returned %q, %v", p, profile, err)
 		}
+	}
+}
+
+func TestProfileTrustd(t *testing.T) {
+	const rule = `(allow mach-lookup (global-name "com.apple.trustd.agent"))` + "\n"
+	if strings.Contains(mustProfile(t, Policy{Network: true, ProxyPort: 8080}), "trustd") {
+		t.Fatal("trust service granted without the opt-in")
+	}
+	if !strings.Contains(mustProfile(t, Policy{Network: true, ProxyPort: 8080, Trustd: true}), rule) {
+		t.Fatal("trust service opt-in did not grant com.apple.trustd.agent")
+	}
+}
+
+// The three denials narrow a grant, so each has to come after it: for one
+// operation the last matching rule decides.
+func TestProfileHardeningDenials(t *testing.T) {
+	root := "/sandbox/home/.tmp"
+	profile := mustProfile(t, Policy{
+		ReadOnly: []string{"/host/tool"}, Writable: []string{"/work"}, DenyRead: []string{"/work/secret"},
+		UnixSocketRoots: []string{root}, Network: true, LocalBinding: true, Trustd: true,
+		HideEnvFiles: true, ConfigHidden: true,
+	})
+	if !strings.HasSuffix(profile, "(deny system-fcntl (fcntl-command 80 110))\n(deny file-ioctl (ioctl-command 2147578994))\n") {
+		t.Fatal("the fcntl and TIOCSTI denials must be the last rules")
+	}
+	if tiocsti := uint32(0x80017472); !strings.Contains(profile, "(ioctl-command "+strconv.FormatUint(uint64(tiocsti), 10)+")") {
+		t.Fatal("the terminal-input denial does not name TIOCSTI")
+	}
+	allow := strings.Index(profile, "(allow process-info* (target same-sandbox))\n")
+	deny := strings.Index(profile, "(deny process-info-pidinfo)\n")
+	own := strings.Index(profile, "(allow process-info-pidinfo (target same-sandbox))\n")
+	if allow < 0 || deny < allow || own < deny {
+		t.Fatalf("pidinfo rules out of order: class allow %d, deny %d, same-sandbox allow %d", allow, deny, own)
+	}
+	if strings.Count(profile, "(allow process-info-pidinfo") != 1 {
+		t.Fatal("pidinfo must be granted for the same sandbox only")
+	}
+}
+
+func TestProfileDenialTag(t *testing.T) {
+	profile := mustProfile(t, Policy{DenialTag: "devsandbox-app-1a2b3c4d-seatbelt"})
+	if !strings.HasPrefix(profile, "(version 1)\n(deny default (with message \"devsandbox-app-1a2b3c4d-seatbelt\"))\n") {
+		t.Fatalf("default denial is not tagged: %q", profile[:80])
+	}
+	for _, tag := range []string{`a"b`, "a b", "a)b", "a\nb", "é"} {
+		if profile, err := (Policy{DenialTag: tag}).Profile(); err == nil || profile != "" {
+			t.Errorf("tag %q returned %q, %v", tag, profile, err)
+		}
+	}
+}
+
+func TestProfileBaselineRuntime(t *testing.T) {
+	profile := mustProfile(t, Policy{})
+	for _, rule := range []string{
+		`(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))`,
+		"(allow ipc-posix-sem)",
+		`  (subpath "/dev/fd"))`,
+		`  (subpath "/Library/Frameworks")`,
+		`  (subpath "/nix/store")`,
+		`  (subpath "/nix/var/nix/profiles")`,
+	} {
+		if !strings.Contains(profile, rule+"\n") {
+			t.Errorf("missing baseline rule: %s", rule)
+		}
+	}
+	if strings.Count(profile, "mach-lookup") != 1 {
+		t.Fatal("the baseline must grant the user lookup service and no other Mach service")
 	}
 }
 
@@ -178,21 +264,18 @@ func TestProfilePrivateUnixSockets(t *testing.T) {
 	for _, tc := range []struct {
 		name string
 		p    Policy
-		ip   string
+		ip   []string
 	}{
-		{"off", Policy{}, ""},
-		{"proxy", Policy{Network: true, ProxyPort: 8080}, `(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp "localhost:8080")))`},
-		{"outbound", Policy{Network: true}, `(allow network-outbound (remote ip "*:*"))`},
+		{"off", Policy{}, nil},
+		{"proxy", Policy{Network: true, ProxyPort: 8080}, []string{`(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp "localhost:8080")))`}},
+		{"outbound", Policy{Network: true}, []string{
+			`(allow network-outbound (remote ip "*:*"))`,
+			`(allow network-outbound (literal "/private/var/run/mDNSResponder") (literal "/var/run/mDNSResponder"))`,
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			tc.p.UnixSocketRoots = roots
 			profile := mustProfile(t, tc.p)
-			var networkRules []string
-			for line := range strings.SplitSeq(profile, "\n") {
-				if strings.HasPrefix(line, "(allow network-") || strings.HasPrefix(line, "(allow system-socket") {
-					networkRules = append(networkRules, line)
-				}
-			}
 			want := []string{
 				`(allow system-socket (socket-domain AF_UNIX))`,
 				`(allow network-bind network-inbound (local unix-socket (subpath "/sandbox/home/.runtime")))`,
@@ -200,11 +283,9 @@ func TestProfilePrivateUnixSockets(t *testing.T) {
 				`(allow network-bind network-inbound (local unix-socket (subpath "/sandbox/home/.tmp")))`,
 				`(allow network-outbound (remote unix-socket (subpath "/sandbox/home/.tmp")))`,
 			}
-			if tc.ip != "" {
-				want = append(want, tc.ip)
-			}
-			if !reflect.DeepEqual(networkRules, want) {
-				t.Fatalf("network grants = %q, want %q", networkRules, want)
+			want = append(want, tc.ip...)
+			if got := networkRules(profile); !reflect.DeepEqual(got, want) {
+				t.Fatalf("network grants = %q, want %q", got, want)
 			}
 			for _, root := range roots {
 				if strings.Contains(profile, `(allow file-read* file-write* (subpath "`+root+`"))`) ||
@@ -282,7 +363,7 @@ func TestProfileBaselineDoesNotExposeHostData(t *testing.T) {
 			t.Errorf("broad baseline filesystem grant: %s", name)
 		}
 	}
-	for _, forbidden := range []string{"mach-lookup", "iokit-open", "ipc-posix", "AppleEvents", "lsopen", "trustd", "SecurityServer", "sysctl-write", "(allow file-test-existence)", "(allow file-read* file-test-existence)"} {
+	for _, forbidden := range []string{"iokit-open", "ipc-posix-shm", "AppleEvents", "lsopen", "trustd", "SecurityServer", "sysctl-write", "network-", "system-socket", "(allow file-test-existence)", "(allow file-read* file-test-existence)"} {
 		if strings.Contains(profile, forbidden) {
 			t.Errorf("unexpected baseline capability: %s", forbidden)
 		}

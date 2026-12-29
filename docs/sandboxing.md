@@ -70,7 +70,7 @@ isolation = "docker"  # "auto", "bwrap", "docker", "krun", or "seatbelt"
 
 The table and mount behavior below describe bwrap and container backends. Seatbelt uses a private copied home and path denials, not a mount namespace. Its system roots and selected tool sources are readable, and the project and private home are writable. `.env` hiding and `.devsandbox.toml` policy return permission errors rather than empty masked files. See [Seatbelt files and private home](getting-started/seatbelt.md#files-and-private-home).
 
-Seatbelt permits Unix sockets only in its private temporary and runtime directories, and denies IP listeners, host sockets and Mach services. It allows ordinary outbound IP without proxy mode and restricts direct outbound to the actual authenticated localhost proxy port with `--proxy`. It has no VM or PID namespace boundary. See [Seatbelt network and service restrictions](getting-started/seatbelt.md#network-and-macos-services).
+Seatbelt permits Unix sockets only in its private temporary and runtime directories, and by default denies IP listeners, host sockets and Mach services other than user lookup. It allows ordinary outbound IP without proxy mode and restricts direct outbound to the actual authenticated localhost proxy port with `--proxy`. It has no VM or PID namespace boundary. See [Seatbelt network and service restrictions](getting-started/seatbelt.md#network-and-macos-services).
 
 | Resource                          | Access                              |
 |-----------------------------------|-------------------------------------|

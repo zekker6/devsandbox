@@ -16,6 +16,8 @@ import (
 	"syscall"
 	"testing"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 // A distinct exit code proves the helper reached the tested syscall and got a
@@ -87,8 +89,19 @@ func TestSeatbeltHelper(t *testing.T) {
 		if err == nil {
 			err = conn.Close()
 		}
-	case "roundtrip-unix":
-		err = nativeUnixRoundTrip(args[2])
+	case "roundtrip-unix", "roundtrip-tcp":
+		err = nativeRoundTrip(strings.TrimPrefix(args[1], "roundtrip-"), args[2])
+	case "inject-input":
+		err = nativeInjectInput(args[2])
+	case "fcntl":
+		err = nativeFcntl(args[2])
+	case "procargs":
+		var pid int
+		if pid, err = strconv.Atoi(args[2]); err == nil {
+			_, err = unix.SysctlRaw("kern.procargs2", pid)
+		}
+	case "read-descriptor":
+		err = nativeReadDescriptor()
 	case "listen-tcp", "listen-unix":
 		network := strings.TrimPrefix(args[1], "listen-")
 		var listener net.Listener
@@ -112,17 +125,17 @@ func TestSeatbeltHelper(t *testing.T) {
 
 // Exercise accept and data transfer as well as bind/connect. A listener that
 // merely opens and closes cannot prove the inbound rule works.
-func nativeUnixRoundTrip(address string) (err error) {
-	listener, err := net.ListenUnix("unix", &net.UnixAddr{Name: address, Net: "unix"})
+func nativeRoundTrip(network, address string) (err error) {
+	listener, err := net.Listen(network, address)
 	if err != nil {
 		return err
 	}
 	defer func() { err = errors.Join(err, listener.Close()) }()
 	deadline := time.Now().Add(2 * time.Second)
-	if err := listener.SetDeadline(deadline); err != nil {
+	if err := listener.(interface{ SetDeadline(time.Time) error }).SetDeadline(deadline); err != nil {
 		return err
 	}
-	client, err := net.DialTimeout("unix", address, 2*time.Second)
+	client, err := net.DialTimeout(network, listener.Addr().String(), 2*time.Second)
 	if err != nil {
 		return err
 	}
@@ -130,7 +143,7 @@ func nativeUnixRoundTrip(address string) (err error) {
 	if err := client.SetDeadline(deadline); err != nil {
 		return err
 	}
-	server, err := listener.AcceptUnix()
+	server, err := listener.Accept()
 	if err != nil {
 		return err
 	}
@@ -146,7 +159,55 @@ func nativeUnixRoundTrip(address string) (err error) {
 		return err
 	}
 	if string(data[:]) != "private-ipc" {
-		return fmt.Errorf("unexpected Unix socket data %q", data)
+		return fmt.Errorf("unexpected socket data %q", data)
+	}
+	return nil
+}
+
+// The terminal driver refuses TIOCSTI on a terminal that is not the caller's
+// controlling terminal, and it answers EACCES. Seatbelt decides before the
+// driver and answers EPERM, so only EPERM counts as a policy denial here.
+func nativeInjectInput(name string) (err error) {
+	terminal, err := os.OpenFile(name, os.O_RDWR, 0)
+	if err != nil {
+		return fmt.Errorf("open terminal: %v", err)
+	}
+	defer func() { err = errors.Join(err, terminal.Close()) }()
+	err = unix.IoctlSetPointerInt(int(terminal.Fd()), unix.TIOCSTI, 'x')
+	if errors.Is(err, syscall.EACCES) {
+		return fmt.Errorf("terminal driver: %v", err)
+	}
+	return err
+}
+
+// F_MAKECOMPRESSED changes a file and needs no write access to the descriptor.
+func nativeFcntl(name string) (err error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return fmt.Errorf("open: %v", err)
+	}
+	defer func() { err = errors.Join(err, f.Close()) }()
+	_, err = unix.FcntlInt(f.Fd(), 80, 0)
+	return err
+}
+
+// A shell passes the read end of a pipe to a command as /dev/fd/N.
+func nativeReadDescriptor() (err error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return err
+	}
+	defer func() { err = errors.Join(err, r.Close()) }()
+	_, err = w.Write([]byte("fd"))
+	if err := errors.Join(err, w.Close()); err != nil {
+		return err
+	}
+	data, err := os.ReadFile(fmt.Sprintf("/dev/fd/%d", r.Fd()))
+	if err != nil {
+		return err
+	}
+	if string(data) != "fd" {
+		return fmt.Errorf("unexpected descriptor data %q", data)
 	}
 	return nil
 }
@@ -689,6 +750,113 @@ func TestEnforcementPrivateUnixSockets(t *testing.T) {
 				nativeOperation(t, profile, exe, false, "listen-tcp", address)
 			}
 		})
+	}
+}
+
+func TestEnforcementLocalBinding(t *testing.T) {
+	proxy := nativeListener(t, "tcp4", "127.0.0.1:0")
+	other := nativeListener(t, "tcp4", "127.0.0.1:0")
+	_, port, err := net.SplitHostPort(proxy.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxyPort, err := strconv.Atoi(port)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name    string
+		p       Policy
+		allowed bool
+	}{
+		{"proxy", Policy{Network: true, ProxyPort: proxyPort}, false},
+		{"proxy-local-binding", Policy{Network: true, ProxyPort: proxyPort, LocalBinding: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile, exe := nativeProfile(t, tc.p)
+			nativeOperation(t, profile, exe, true, "dial-tcp", proxy.Addr().String())
+			for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
+				nativeOperation(t, profile, exe, tc.allowed, "roundtrip-tcp", address)
+			}
+			// The opt-in opens every loopback port, not only the workload's own.
+			nativeOperation(t, profile, exe, tc.allowed, "dial-tcp", other.Addr().String())
+		})
+	}
+}
+
+func TestEnforcementNameLookupSocket(t *testing.T) {
+	const resolver = "/private/var/run/mDNSResponder"
+	if _, err := os.Stat(resolver); err != nil {
+		t.Skipf("no resolver socket on this host: %v", err)
+	}
+	for _, tc := range []struct {
+		name    string
+		p       Policy
+		allowed bool
+	}{
+		{"off", Policy{}, false},
+		// A lookup with the proxy on would name the host to a resolver directly.
+		{"proxy", Policy{Network: true, ProxyPort: 3128}, false},
+		{"outbound", Policy{Network: true}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			profile, exe := nativeProfile(t, tc.p)
+			nativeOperation(t, profile, exe, tc.allowed, "dial-unix", resolver)
+		})
+	}
+}
+
+func TestEnforcementTerminalInput(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("the terminal driver lets root inject input into any terminal")
+	}
+	const rule = "(deny file-ioctl (ioctl-command 2147578994))\n"
+	profile, exe := nativeProfile(t, Policy{})
+	nativeOperation(t, profile, exe, false, "inject-input", "/dev/ptmx")
+	// Without the rule the same request reaches the terminal driver, which
+	// refuses it with another errno. That makes the denial above the policy's.
+	open := strings.Replace(profile, rule, "", 1)
+	if open == profile {
+		t.Fatal("profile has no terminal-input rule")
+	}
+	output, err := nativeCommand(t, open, exe, "-test.run=^TestSeatbeltHelper$", "--", "inject-input", "/dev/ptmx")
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 24 {
+		t.Fatalf("without the rule the request did not reach the terminal driver: %v; %s", err, output)
+	}
+}
+
+func TestEnforcementReadOnlyDescriptorFcntl(t *testing.T) {
+	root := nativeRoot(t)
+	tool := filepath.Join(root, "tool")
+	nativeFile(t, tool)
+	profile, exe := nativeProfile(t, Policy{ReadOnly: []string{root}})
+	nativeOperation(t, profile, exe, true, "read", tool)
+	nativeOperation(t, profile, exe, false, "fcntl", tool)
+}
+
+func TestEnforcementHostProcessArguments(t *testing.T) {
+	profile, exe := nativeProfile(t, Policy{})
+	// This test process is outside the sandbox and belongs to the same user.
+	nativeOperation(t, profile, exe, false, "procargs", strconv.Itoa(os.Getpid()))
+}
+
+func TestEnforcementDescriptorPath(t *testing.T) {
+	profile, exe := nativeProfile(t, Policy{})
+	nativeOperation(t, profile, exe, true, "read-descriptor", "pipe")
+}
+
+func TestEnforcementUserLookup(t *testing.T) {
+	want, err := exec.Command("/usr/bin/id", "-un").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := strconv.Atoi(strings.TrimSpace(string(want))); err == nil {
+		t.Skip("the host has no name for this user either")
+	}
+	output, err := nativeCommand(t, mustProfile(t, Policy{}), "/usr/bin/id", "-un")
+	if err != nil || string(output) != string(want) {
+		t.Fatalf("user lookup in the sandbox: %v; output %q, want %q", err, output, want)
 	}
 }
 

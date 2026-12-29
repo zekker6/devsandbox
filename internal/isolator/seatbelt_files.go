@@ -267,13 +267,44 @@ func nativeCopyFile(dst, src *os.Root, source, name string, mode fs.FileMode) (r
 	if !info.Mode().IsRegular() {
 		return fmt.Errorf("source %s changed to a special file", source)
 	}
-	out, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600|mode.Perm()&0o111)
+	perm := 0o600 | mode.Perm()&0o111
+	if cloned, err := nativeClone(dst, in, name, perm); cloned || err != nil {
+		return err
+	}
+	out, err := dst.OpenFile(name, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
 		return err
 	}
 	defer func() { retErr = errors.Join(retErr, out.Close()) }()
 	_, err = io.Copy(out, in)
 	return err
+}
+
+// nativeClone makes name a copy-on-write clone of in and reports whether it
+// did. A Git object store is copied on every launch; a clone shares the data
+// blocks, so that copy takes no space and almost no time. A clone needs APFS
+// and one volume, so every failure but an existing destination leaves nothing
+// behind and the caller copies the bytes.
+func nativeClone(dst *os.Root, in *os.File, name string, perm fs.FileMode) (bool, error) {
+	dir, err := dst.Open(filepath.Dir(name))
+	if err != nil {
+		return false, err
+	}
+	cloneErr := nativeCloneFile(in, dir, filepath.Base(name))
+	if err := dir.Close(); err != nil && cloneErr == nil {
+		return false, errors.Join(err, dst.Remove(name))
+	}
+	if errors.Is(cloneErr, fs.ErrExist) {
+		return false, cloneErr
+	}
+	if cloneErr != nil {
+		return false, nil
+	}
+	// A clone has the mode of its source. The copy gets its own.
+	if err := dst.Chmod(name, perm); err != nil {
+		return false, errors.Join(err, dst.Remove(name))
+	}
+	return true, nil
 }
 
 func nativeGitMode(cfg *sandbox.Config) string {

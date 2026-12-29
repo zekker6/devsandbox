@@ -24,6 +24,7 @@ This creates `~/.config/devsandbox/config.toml` with documented defaults.
 | `[proxy.filter]` | `default_action`, `ask_timeout`, `cache_decisions`, `rules` | [Proxy Mode docs](proxy.md#http-filtering) |
 | `[sandbox]` | `isolation`, `base_path`, `max_age`, `use_embedded`, `hide_env_files`, `config_visibility` | [Sandbox Settings](#sandbox-settings) |
 | `[sandbox.docker]` | `dockerfile`, `keep_container`, `resources` (deprecated) | [Isolation Backend](#isolation-backend) |
+| `[sandbox.seatbelt]` | `allow_local_binding`, `allow_trustd` | [Seatbelt](#seatbelt-native-macos-backend-experimental) |
 | `[sandbox.resources]` | `memory`, `cpus`, `pids`, `cpu_weight` | [Resource Limits](#resource-limits) |
 | `[sandbox.mounts.rules]` | `pattern`, `mode` | [Custom Mounts](#custom-mounts) |
 | `[overlay]` | `default` | [Overlay Settings](#overlay-settings) |
@@ -332,6 +333,14 @@ isolation = "auto"
 # When true: containers are reused, startup ~1-2s
 # When false: containers are removed on exit
 keep_container = true
+
+# Seatbelt-specific settings (only used when isolation = "seatbelt")
+# Each one widens the policy, so both default to false.
+[sandbox.seatbelt]
+# Let the workload listen on loopback ports and connect to every loopback port
+allow_local_binding = false
+# Let the workload use the macOS certificate trust service
+allow_trustd = false
 ```
 
 #### Seatbelt native macOS backend (experimental)
@@ -340,11 +349,11 @@ Select with `--isolation=seatbelt` or `[sandbox] isolation = "seatbelt"`. `auto`
 
 It uses a separate private copied home, with a sandbox name ending in `-seatbelt`. Config copies refresh each launch under `split`, while nested persistent data and caches survive. Persistent overlay copies are seeded once, do not merge later host changes, and can consume substantial disk space. Read-only data and installations can use host-backed links instead of copies. Under `split`, installed mise versions are linked read-only while new sandbox-only versions remain private; existing private versions are preserved. Configuration remains copied, file overlays become read-only, and native-home writes outside declared temporary bindings persist.
 
-Seatbelt rejects custom mounts, resource caps, port forwarding and auto-detection, global or tool `readwrite` mount modes, multi-layer tool overlays, remapping outside its private home, `--worktree` creation and concurrent native sessions for one project. Optional active, host-terminal and shared-temp integrations detach with informational notices; explicit unsupported requests fail.
+Seatbelt applies `readonly` and `hidden` [mount rules](getting-started/seatbelt.md#custom-mounts) at the host path. It rejects the other mount modes, resource caps, port forwarding and auto-detection, global or tool `readwrite` mount modes, multi-layer tool overlays, remapping outside its private home, `--worktree` creation and concurrent native sessions for one project. Optional active, host-terminal and shared-temp integrations detach with informational notices; explicit unsupported requests fail.
 
 Git `readonly` uses a protected command wrapper to select sanitized snapshots per invocation, including nested repositories and registered linked worktrees. Original metadata stays inaccessible and refs remain fixed at launch. Git `disabled` allows regular project `.git` writes without importing host authentication or configuration; linked worktrees require `readonly`, and `readwrite` is rejected. Native launches appear in `devsandbox sessions` but cannot be forwarded.
 
-Unix sockets are allowed only within the private `$TMPDIR` and `$XDG_RUNTIME_DIR`. IP listeners, host sockets and Mach services remain denied. Ordinary outbound IP works without proxy mode; `--proxy` permits direct outbound only to the actual authenticated localhost proxy port. Proxy filters still govern destinations reached through it. See [Seatbelt setup and limitations](getting-started/seatbelt.md), including macOS TLS service restrictions and validation requirements.
+Unix sockets are allowed only within the private `$TMPDIR` and `$XDG_RUNTIME_DIR`. IP listeners, host sockets and Mach services other than user lookup remain denied. `allow_local_binding` permits loopback listeners and connections to every loopback port, and `allow_trustd` permits the certificate trust service that Go programs need for TLS. Each one opens a path that does not go through the proxy; see [Opt-in settings](getting-started/seatbelt.md#opt-in-settings). Ordinary outbound IP works without proxy mode; `--proxy` permits direct outbound only to the actual authenticated localhost proxy port. Proxy filters still govern destinations reached through it. See [Seatbelt setup and limitations](getting-started/seatbelt.md), including macOS TLS service restrictions and validation requirements.
 
 #### krun microVM backend (experimental)
 
@@ -770,6 +779,8 @@ resolves to the directory alone - `secrets/**`, `~/secrets` - hides nothing, and
 When a rule matches a symlink to a file, the mount is applied to the resolved target so current bubblewrap versions do not reject the symlink destination. If the rule matches both the symlink and its target, devsandbox emits the mount once.
 
 A symlink in a directory that sandboxed code can write is an exception. These directories are the project, the shared temp directory and each path that a `readwrite` rule mounts. If such a link leads out of its directory, for example `node_modules -> ~/.ssh` in the project, a `readonly`, `readwrite`, `overlay` or `tmpoverlay` rule is not applied to it and devsandbox warns at startup. To mount the target, add a rule that names it directly. A `hidden` rule still follows the link and hides the target.
+
+On Seatbelt, only `readonly` and `hidden` rules apply, and they take effect at the host path. See [Seatbelt custom mounts](getting-started/seatbelt.md#custom-mounts).
 
 devsandbox does not make this check in the directory of another project, or in a tool directory that is mounted read-write, such as `~/.claude`. If a rule pattern matches paths there, a symlink in that directory selects what the rule mounts.
 

@@ -370,6 +370,28 @@ func (d DockerConfig) IsKeepContainerEnabled() bool {
 	return *d.KeepContainer
 }
 
+// SeatbeltConfig contains settings for the native macOS backend. Each one
+// widens the Seatbelt policy, so each is off unless it is set.
+type SeatbeltConfig struct {
+	// AllowLocalBinding lets the workload listen on loopback ports and connect
+	// to every loopback port, in proxy mode too.
+	AllowLocalBinding *bool `toml:"allow_local_binding"`
+
+	// AllowTrustd lets the workload use the macOS certificate trust service,
+	// which fetches revocation data for it outside the proxy.
+	AllowTrustd *bool `toml:"allow_trustd"`
+}
+
+// IsLocalBindingAllowed returns whether loopback listeners are allowed (defaults to false).
+func (s SeatbeltConfig) IsLocalBindingAllowed() bool {
+	return s.AllowLocalBinding != nil && *s.AllowLocalBinding
+}
+
+// IsTrustdAllowed returns whether the certificate trust service is allowed (defaults to false).
+func (s SeatbeltConfig) IsTrustdAllowed() bool {
+	return s.AllowTrustd != nil && *s.AllowTrustd
+}
+
 // SandboxConfig contains sandbox-related configuration.
 type SandboxConfig struct {
 	// BasePath is the directory where sandbox homes are stored.
@@ -412,6 +434,9 @@ type SandboxConfig struct {
 
 	// Docker contains Docker-specific settings.
 	Docker DockerConfig `toml:"docker"`
+
+	// Seatbelt contains settings for the native macOS backend.
+	Seatbelt SeatbeltConfig `toml:"seatbelt"`
 
 	// Resources contains backend-neutral sandbox resource limits honored by
 	// all isolation backends.
@@ -1487,6 +1512,16 @@ port = 8080
 # The default Dockerfile contains: FROM ghcr.io/zekker6/devsandbox:latest
 # Edit it to add custom tools or configuration.
 # dockerfile = "/path/to/Dockerfile"
+
+# Seatbelt-specific settings (only used when isolation = "seatbelt").
+# Each one widens the policy, so both default to false.
+# [sandbox.seatbelt]
+# Let the workload listen on loopback ports and connect to every loopback
+# port. In proxy mode this opens a path to host services around the proxy.
+# allow_local_binding = false
+# Let the workload use the macOS certificate trust service, which Go programs
+# need to verify TLS. The service fetches revocation data outside the proxy.
+# allow_trustd = false
 
 # Sandbox resource limits. Backend-neutral: the same block applies to bwrap,
 # docker and krun. Every field is optional and unset means unlimited, except on

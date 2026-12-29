@@ -187,9 +187,9 @@ The experimental native macOS backend needs neither pasta nor a container networ
 
 This restricts the route, not the proxy's destination. [HTTP filtering](#http-filtering) still decides what the proxy may contact, including host loopback and LAN addresses. Set `default_action = "block"` and allow rules if those destinations must be refused.
 
-Without proxy mode, ordinary outbound IP is allowed. In either mode, Unix sockets are limited to the private temporary and runtime directories; the workload cannot bind or listen on IP ports, connect to host sockets or access Mach services. Port forwarding and auto-detection are rejected. Native launches appear in `devsandbox sessions`, but forwarding is explicitly unavailable.
+Without proxy mode, ordinary outbound IP is allowed. In either mode, Unix sockets are limited to the private temporary and runtime directories; by default the workload cannot bind or listen on IP ports, connect to host sockets or access Mach services other than user lookup. Port forwarding and auto-detection are rejected. Native launches appear in `devsandbox sessions`, but forwarding is explicitly unavailable.
 
-Node and OpenSSL clients may use the exported CA variables. Clients requiring macOS `trustd` or other services can fail; there is no weaker-policy opt-out. See [Seatbelt setup and limitations](getting-started/seatbelt.md).
+Node and OpenSSL clients may use the exported CA variables. Clients that need macOS `trustd`, such as Go programs, fail unless you set `allow_trustd`. That setting and `allow_local_binding` each open a path that does not go through the proxy. See [Seatbelt opt-in settings](getting-started/seatbelt.md#opt-in-settings).
 
 ### bwrap backend
 

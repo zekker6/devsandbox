@@ -45,9 +45,16 @@ func TestSeatbeltValidation(t *testing.T) {
 			s.config.Limits = cgroups.Limits{Memory: "1g"}
 		}, "resources"},
 		{"worktree", func(c *sandbox.Config, _ *config.Config, _ *SeatbeltIsolator) { c.GitRepoRoot = c.HomeDir }, ""},
-		{"custom mounts", func(c *sandbox.Config, _ *config.Config, _ *SeatbeltIsolator) {
-			c.MountsConfig = mounts.NewEngine(config.MountsConfig{Rules: []config.MountRule{{Pattern: "secret", Mode: "hidden"}}}, c.HomeDir)
-		}, "mounts"},
+		{"restricting mounts", func(c *sandbox.Config, _ *config.Config, _ *SeatbeltIsolator) {
+			c.MountsConfig = mounts.NewEngine(config.MountsConfig{Rules: []config.MountRule{
+				{Pattern: "secret", Mode: "hidden"}, {Pattern: "~/shared", Mode: "readonly"}, {Pattern: "~/default"},
+			}}, c.HomeDir)
+		}, ""},
+		{"remapping mounts", func(c *sandbox.Config, _ *config.Config, _ *SeatbeltIsolator) {
+			c.MountsConfig = mounts.NewEngine(config.MountsConfig{Rules: []config.MountRule{
+				{Pattern: "secret", Mode: "hidden"}, {Pattern: "~/.cache/app", Mode: "overlay"},
+			}}, c.HomeDir)
+		}, `rule "~/.cache/app" has mode overlay`},
 		{"forwarding", func(_ *sandbox.Config, a *config.Config, _ *SeatbeltIsolator) {
 			enabled := true
 			a.PortForwarding.Enabled = &enabled

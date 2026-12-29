@@ -59,12 +59,23 @@ func Check(ctx context.Context, profile string) error {
 // forbids writing, and all denials override grants. Writable roots,
 // UnixSocketRoots, ReadOnly paths, and denied
 // paths cannot be moved by renaming an ancestor. Network permits outbound IP
-// connections only.
-// A nonzero ProxyPort restricts them to IPv4 TCP on that localhost port.
+// connections and name lookups through mDNSResponder.
+// A nonzero ProxyPort restricts them to IPv4 TCP on that localhost port and
+// removes the name lookups, which would otherwise go around the proxy.
 // UnixSocketRoots permits Unix socket bind, connect, and inbound operations only
 // beneath the supplied private directories, independently of Network. Callers
 // must supply canonical private roots, never host socket directories. Filesystem
-// access still requires ReadOnly or Writable grants. Mach services are not granted.
+// access still requires ReadOnly or Writable grants.
+//
+// LocalBinding and Trustd widen the policy and are off unless the caller sets
+// them. LocalBinding permits listening on loopback ports and connecting to
+// every loopback port, with or without ProxyPort. Seatbelt's "localhost" also
+// matches the any-address, so it does not keep a listener off other interfaces.
+// Trustd permits the certificate trust service, which fetches revocation data
+// for the workload outside the proxy.
+//
+// DenialTag is appended to the system log line of each default denial, so one
+// sandbox's denials can be told apart. It takes letters, digits, '.', '_' and '-'.
 //
 // A profile does not revoke already-open descriptors. The launcher must close
 // unwanted descriptors and sanitize its environment before starting a workload.
@@ -76,8 +87,11 @@ type Policy struct {
 	DenyRead        []string
 	DenyWrite       []string
 	UnixSocketRoots []string
+	DenialTag       string
 	ProxyPort       int
 	Network         bool
+	LocalBinding    bool
+	Trustd          bool
 	HideEnvFiles    bool
 	ProtectConfig   bool
 	ConfigHidden    bool
@@ -90,6 +104,15 @@ func (p Policy) Profile() (string, error) {
 	}
 	if p.ProxyPort != 0 && !p.Network {
 		return "", fmt.Errorf("seatbelt proxy port requires network access")
+	}
+	if p.LocalBinding && !p.Network {
+		return "", fmt.Errorf("seatbelt local binding requires network access")
+	}
+	// The tag goes into an SBPL string and into the log predicate the user types.
+	if strings.ContainsFunc(p.DenialTag, func(r rune) bool {
+		return !strings.ContainsRune("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-", r)
+	}) {
+		return "", fmt.Errorf("seatbelt denial tag %q: only letters, digits, '.', '_' and '-' are allowed", p.DenialTag)
 	}
 	for _, list := range []struct {
 		name  string
@@ -107,6 +130,12 @@ func (p Policy) Profile() (string, error) {
 	}
 
 	var b strings.Builder
+	b.WriteString("(version 1)\n")
+	if p.DenialTag == "" {
+		b.WriteString("(deny default)\n")
+	} else {
+		fmt.Fprintf(&b, "(deny default (with message %s))\n", sbplString(p.DenialTag))
+	}
 	b.WriteString(baseProfile)
 	var readableParents []string
 	for _, name := range p.ReadOnly {
@@ -120,22 +149,37 @@ func (p Policy) Profile() (string, error) {
 	// Git canonicalizes absolute paths by inspecting each ancestor. Subtree
 	// grants do not authorize those queries outside the granted root.
 	ancestorRules(&b, "allow", "file-read-metadata", readableParents)
-	if len(p.UnixSocketRoots) > 0 {
+	// A name lookup with the proxy on would tell a resolver the host name
+	// directly. Proxy clients send the name to the proxy instead.
+	nameLookups := p.Network && p.ProxyPort == 0
+	if len(p.UnixSocketRoots) > 0 || nameLookups {
 		// socket() has no path to filter. Bind/connect/accept remain confined
 		// to explicit Unix paths; none of these rules grants IP listening.
 		b.WriteString("(allow system-socket (socket-domain AF_UNIX))\n")
-		for _, name := range p.UnixSocketRoots {
-			fmt.Fprintf(&b, "(allow network-bind network-inbound (local unix-socket (subpath %s)))\n", sbplString(name))
-			fmt.Fprintf(&b, "(allow network-outbound (remote unix-socket (subpath %s)))\n", sbplString(name))
-		}
+	}
+	for _, name := range p.UnixSocketRoots {
+		fmt.Fprintf(&b, "(allow network-bind network-inbound (local unix-socket (subpath %s)))\n", sbplString(name))
+		fmt.Fprintf(&b, "(allow network-outbound (remote unix-socket (subpath %s)))\n", sbplString(name))
 	}
 	if p.Network {
 		if p.ProxyPort != 0 {
+			// Not ::1: another process can hold the same port there. A client on
+			// a dual-stack socket reaches 127.0.0.1 as ::ffff:127.0.0.1, which
+			// "localhost" does not match, so a JVM needs java.net.preferIPv4Stack.
 			remote := fmt.Sprintf("localhost:%d", p.ProxyPort)
 			fmt.Fprintf(&b, "(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp %s)))\n", sbplString(remote))
 		} else {
 			b.WriteString("(allow network-outbound (remote ip \"*:*\"))\n")
+			// getaddrinfo talks to mDNSResponder over this socket, not over IP.
+			b.WriteString("(allow network-outbound (literal \"/private/var/run/mDNSResponder\") (literal \"/var/run/mDNSResponder\"))\n")
 		}
+	}
+	if p.LocalBinding {
+		b.WriteString("(allow network-bind network-inbound (local ip \"localhost:*\"))\n")
+		b.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
+	}
+	if p.Trustd {
+		b.WriteString("(allow mach-lookup (global-name \"com.apple.trustd.agent\"))\n")
 	}
 
 	// Concrete-operation rules take precedence over operation-class rules in
@@ -172,8 +216,23 @@ func (p Policy) Profile() (string, error) {
 		}
 		fmt.Fprintf(&b, "(deny %s (regex #\"(^|/)[.][dD][eE][vV][sS][aA][nN][dD][bB][oO][xX][.][tT][oO][mM][lL](/|$)\"))\n", operations)
 	}
+	b.WriteString(finalDenials)
 	return b.String(), nil
 }
+
+// These stay last. For one operation the last matching rule decides, and each
+// of these narrows a grant above it.
+//
+// F_MAKECOMPRESSED (80) and F_TRANSFEREXTENTS (110) change a file through a
+// read-only descriptor, and (deny default) does not cover system-fcntl.
+//
+// TIOCSTI (0x80017472) queues input on a terminal. The workload holds the host
+// terminal as its controlling terminal, so the host shell would run that input
+// after the workload exits. The number is spelled out because not every macOS
+// release defines the symbol in SBPL.
+const finalDenials = `(deny system-fcntl (fcntl-command 80 110))
+(deny file-ioctl (ioctl-command 2147578994))
+`
 
 func validatePath(name string) error {
 	if !utf8.ValidString(name) {
@@ -225,15 +284,23 @@ func ancestorRules(b *strings.Builder, action, operations string, roots []string
 	}
 }
 
-// No home, temporary directory, volume, Mach service, keychain, or broad
-// /private/var access belongs in this baseline. Runtime/tool files outside
-// these system roots must be supplied explicitly by the caller.
-const baseProfile = `(version 1)
-(deny default)
-(allow process-exec)
+// No home, temporary directory, volume, keychain, or broad /private/var access
+// belongs in this baseline, and one Mach service only: the user and group
+// lookup. Runtime/tool files outside these system roots must be supplied
+// explicitly by the caller.
+const baseProfile = `(allow process-exec)
 (allow process-fork)
 (allow signal (target same-sandbox))
 (allow process-info* (target same-sandbox))
+; (deny default) does not cover process-info-pidinfo, and pidinfo is enough to
+; read the arguments and environment of a host process through kern.procargs2.
+(deny process-info-pidinfo)
+(allow process-info-pidinfo (target same-sandbox))
+; getpwuid and getgrgid ask opendirectoryd. This service answers user and group
+; lookups only; Libinfo sends no host lookup through it.
+(allow mach-lookup (global-name "com.apple.system.opendirectoryd.libinfo"))
+; Named semaphores, which Python multiprocessing needs for its locks.
+(allow ipc-posix-sem)
 (allow sysctl-read
   (sysctl-name "hw.activecpu")
   (sysctl-name "hw.byteorder")
@@ -275,8 +342,11 @@ const baseProfile = `(version 1)
   (subpath "/sbin")
   (subpath "/Library/Apple")
   (subpath "/Library/Developer")
+  (subpath "/Library/Frameworks")
   (subpath "/Applications/Xcode.app")
   (subpath "/opt/homebrew")
+  (subpath "/nix/store")
+  (subpath "/nix/var/nix/profiles")
   (subpath "/private/etc/ssl")
   (literal "/private/etc/passwd")
   (literal "/private/etc/group")
@@ -300,9 +370,9 @@ const baseProfile = `(version 1)
   (literal "/dev/stdin")
   (literal "/dev/stdout")
   (literal "/dev/stderr")
-  (literal "/dev/fd/0")
-  (literal "/dev/fd/1")
-  (literal "/dev/fd/2"))
+  ; Opening /dev/fd/N duplicates a descriptor the process already holds. A
+  ; shell needs the numbers above 2 for process substitution.
+  (subpath "/dev/fd"))
 (allow pseudo-tty)
 (allow file-read* file-write* file-ioctl (literal "/dev/ptmx"))
 (allow file-read* file-write*
