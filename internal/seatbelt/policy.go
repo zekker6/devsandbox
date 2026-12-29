@@ -393,6 +393,8 @@ const baseProfile = `(allow process-exec)
   (subpath "/Library/Frameworks")
   ; Xcode_26.6.app and Xcode-beta.app too: DEVELOPER_DIR can name any of them.
   (regex #"^/Applications/Xcode[^/]*[.]app(/|$)")
+  ; xcrun reads the accepted Xcode license here and runs no tool without it.
+  (literal "/Library/Preferences/com.apple.dt.Xcode.plist")
   (subpath "/opt/homebrew")
   (subpath "/nix/store")
   (subpath "/nix/var/nix/profiles")

@@ -30,7 +30,7 @@ The baseline includes read-only grants for `/var/select/sh` and `/var/select/dev
 
 To avoid that lookup, devsandbox queries `/usr/bin/xcode-select -p` on the host before each launch and passes the selected directory as `DEVELOPER_DIR` into the sandbox. The query has a five-second timeout and a scrubbed environment, retaining only standard PATH/locale settings and the host's `DEVELOPER_DIR` override. An explicit sandbox environment setting or passthrough for `DEVELOPER_DIR` takes precedence, including an explicitly empty value. No system selection is changed, no developer tools are installed, and the selection grants no filesystem permissions.
 
-The sandbox can read the Command Line Tools in `/Library/Developer` and each Xcode in `/Applications` whose name starts with `Xcode`, such as `Xcode.app`, `Xcode_26.6.app` or `Xcode-beta.app`. If you select a toolchain in another place, Apple's developer tools, including `/usr/bin/git`, fail in the sandbox with `invalid DEVELOPER_DIR path`.
+The sandbox can read the Command Line Tools in `/Library/Developer` and each Xcode in `/Applications` whose name starts with `Xcode`, such as `Xcode.app`, `Xcode_26.6.app` or `Xcode-beta.app`. It can also read `/Library/Preferences/com.apple.dt.Xcode.plist`, where Xcode records that you accepted its license, because Apple's tools do not start without that record. If you select a toolchain in another place, Apple's developer tools, including `/usr/bin/git`, fail in the sandbox with `invalid DEVELOPER_DIR path`.
 
 If discovery fails, devsandbox reports it as an informational message and continues so non-developer commands can still run. Apple developer tools may then fail during selection. Use verbose output or the wrapper log to inspect the discovery error.
 

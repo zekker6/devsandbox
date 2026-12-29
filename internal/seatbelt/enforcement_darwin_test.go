@@ -854,31 +854,21 @@ func TestEnforcementTerminalInput(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("the terminal driver lets root inject input into any terminal")
 	}
-	const rule = "(deny file-ioctl (ioctl-command 2147578994))\n"
 	profile, exe := nativeProfile(t, Policy{})
 	nativeOperation(t, profile, exe, false, "inject-input", "/dev/ptmx")
-	// Without the rule the same request reaches the terminal driver, which
-	// refuses it with another errno. That makes the denial above the policy's.
-	open := strings.Replace(profile, rule, "", 1)
-	if open == profile {
-		t.Fatal("profile has no terminal-input rule")
-	}
-	output, err := nativeCommand(t, open, exe, "-test.run=^TestSeatbeltHelper$", "--", "inject-input", "/dev/ptmx")
-	var exit *exec.ExitError
-	if errors.As(err, &exit) && exit.ExitCode() == 24 {
-		return
-	}
-	// macOS 26 answers EPERM here. If it does so with no sandbox at all, the
-	// denial above cannot be credited to the policy on this host.
+	// Without a sandbox the terminal driver refuses the same request with
+	// another errno: EACCES on macOS 15, ENOTTY on macOS 26. That makes the
+	// denial above Seatbelt's. Removing only the rule does not show this,
+	// because macOS 26 then still answers EPERM in the sandbox.
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 	defer cancel()
-	bare := exec.CommandContext(ctx, exe, "-test.run=^TestSeatbeltHelper$", "--", "inject-input", "/dev/ptmx")
-	bare.Env = []string{"DEVSANDBOX_SEATBELT_TEST_HELPER=1"}
-	bareOutput, bareErr := bare.CombinedOutput()
-	if errors.As(bareErr, &exit) && exit.ExitCode() == permissionDeniedExit {
-		t.Skip("this macOS refuses terminal input without a sandbox too")
+	cmd := exec.CommandContext(ctx, exe, "-test.run=^TestSeatbeltHelper$", "--", "inject-input", "/dev/ptmx")
+	cmd.Env = []string{"DEVSANDBOX_SEATBELT_TEST_HELPER=1"}
+	output, err := cmd.CombinedOutput()
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 24 {
+		t.Fatalf("without a sandbox the request did not get the terminal driver's answer: %v; %s", err, output)
 	}
-	t.Fatalf("without the rule the request did not reach the terminal driver: %v; %s; without a sandbox: %v; %s", err, output, bareErr, bareOutput)
 }
 
 func TestEnforcementReadOnlyDescriptorFcntl(t *testing.T) {
