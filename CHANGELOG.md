@@ -2,7 +2,9 @@
 
 All notable changes to this project will be documented in this file.
 
-## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.25.0...HEAD)
+## [Unreleased](https://github.com/zekker6/devsandbox/compare/v0.26.0...HEAD)
+
+## [v0.26.0](https://github.com/zekker6/devsandbox/releases/tag/v0.26.0) - 2026-12-29
 
 ### Breaking Changes
 
@@ -34,22 +36,10 @@ All notable changes to this project will be documented in this file.
 - When only an observer is connected, an ask-mode request now waits for `ask_timeout` and is not blocked at once. A monitor that you start in that time gets the request. With nothing connected, a request is still blocked at once. See [Ask Mode](docs/proxy.md#ask-mode).
 - `devsandbox sandboxes prune` now also removes the ask-mode sockets of sessions that ended without cleanup. See [Pruning Sandboxes](docs/sandboxing.md#pruning-sandboxes).
 - `devsandbox sessions` now shows the isolation backend of each session in a `BACKEND` column after `NAME`, and `--json` adds a `backend` field. If a script reads the table by column position, change it or use `--json`. See [Runtime Port Forwarding](docs/sandboxing.md#runtime-port-forwarding).
+- Updated embedded `pasta` to passt `2026_12_23.4f22a85`, from `2026_12_04.a39d958`. See [Sandbox Settings](docs/configuration.md#sandbox-settings).
 
 ### Fixed
 
-- On Seatbelt, code in the sandbox could type a command into your terminal with `TIOCSTI`, and your host shell ran it after the sandbox ended. The policy now denies that call. It also denies the two `fcntl` commands that change a file through a read-only descriptor, and reads of the arguments and environment of processes outside the sandbox. See [Seatbelt setup and limitations](docs/getting-started/seatbelt.md#network-and-macos-services).
-- The Seatbelt policy now allows host name lookups without `--proxy`, user name lookups such as `whoami`, Python `multiprocessing`, shell process substitution, and tools in the Nix store or `/Library/Frameworks`. See [Seatbelt network and services](docs/getting-started/seatbelt.md#network-and-macos-services).
-- On Seatbelt, `hostname`, the network interface list, the load average and the check for Apple silicon failed with `Operation not permitted`. The policy now allows these read-only queries. See [Seatbelt startup requirements](docs/getting-started/seatbelt.md#experimental-status).
-- On Seatbelt, a path written in another letter case than the disk stores gave a policy that matched nothing. A project that you entered as `~/code/app` was not accessible, and a `hidden` mount rule for `~/documents` left `~/Documents` readable, with no error. devsandbox now writes the policy with the stored spelling. See [Seatbelt filesystem access](docs/getting-started/seatbelt.md#files-and-private-home).
-- A JVM in a Seatbelt sandbox could not connect to the proxy or to a loopback port. devsandbox now makes it use IPv4 in proxy mode and with `allow_local_binding`. See [Seatbelt network and services](docs/getting-started/seatbelt.md#network-and-macos-services).
-- A Seatbelt launch copied the Git object store of each repository in the project. On APFS the snapshot now shares its data with the repository, so a large repository adds almost no launch time or disk space. See [Seatbelt Git](docs/getting-started/seatbelt.md#git).
-- A Seatbelt launch with too many hidden files failed with `argument list too long`. The error now gives the cause and the number of protected paths. See [Unsupported features](docs/getting-started/seatbelt.md#unsupported-features-and-lifecycle).
-- Fixed Seatbelt exposing metadata for denied paths that also contain a readable tool source. Metadata denials also cover hidden `.env` and `.devsandbox.toml` paths. See [Seatbelt filesystem access](docs/getting-started/seatbelt.md#files-and-private-home).
-- Fixed native Git failing to resolve project paths with `Invalid path '/Users': Operation not permitted`. Ancestor metadata is accessible without exposing directory listings or sibling files. See [Seatbelt filesystem access](docs/getting-started/seatbelt.md#files-and-private-home).
-- Native Git launches now receive the host-selected developer directory automatically, avoiding misleading missing-Xcode errors without a manual `DEVELOPER_DIR` override or broader filesystem access. See [Seatbelt startup requirements](docs/getting-started/seatbelt.md#experimental-status).
-- Fixed native `/bin/sh` startup when its system selector was unreadable. See [Seatbelt startup requirements](docs/getting-started/seatbelt.md#experimental-status).
-- Fixed native zsh exiting silently and Rust tools such as mise panicking during guard-page allocation when Seatbelt blocked macOS's compatibility page-size query. See [Seatbelt startup requirements](docs/getting-started/seatbelt.md#experimental-status).
-- Fixed Seatbelt's `signal: abort trap` preflight failure when the macOS loader could not read the root directory. The fix permits root-directory reads without granting recursive host-file access. See [Seatbelt filesystem access](docs/getting-started/seatbelt.md#files-and-private-home).
 - Read-only Git now strips embedded credentials from quoted and continued remote URLs, including URLs on the same line as a section header. If Git cannot parse the project's `.git/config`, the launch continues with a warning and the sandbox gets an empty repository config. See [Credentials in the project config](docs/configuration.md#credentials-in-the-project-config).
 - Generated Starship, tmux and Powerlevel10k configuration now reaches the correct sandbox home on Docker and krun instead of being mounted where the tools never read it. See [Prompt tools](docs/tools.md#prompt-tools).
 - Other users on the same host could enter a sandbox's directory in `~/.local/share/devsandbox/` and read the files there that have open permissions, for example files in the sandbox home. A sandbox directory and its lock files are now accessible only to you. The next launch corrects the directory of an existing sandbox. See [Data Locations](docs/sandboxing.md#data-locations).
