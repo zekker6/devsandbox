@@ -1,6 +1,7 @@
 // Package seatbelt generates deny-by-default macOS sandbox profiles.
-// Callers must resolve filesystem aliases before constructing a Policy: the
-// generator validates path spelling but does not inspect the host filesystem.
+// Callers must resolve filesystem aliases and letter case before constructing a
+// Policy: the generator validates path spelling but does not inspect the host
+// filesystem.
 package seatbelt
 
 import (
@@ -68,13 +69,12 @@ func Check(ctx context.Context, profile string) error {
 // access still requires ReadOnly or Writable grants.
 //
 // LocalBinding and Trustd widen the policy and are off unless the caller sets
-// them. LocalBinding permits listening on loopback ports and connecting to
-// every loopback port, with or without ProxyPort. Seatbelt's "localhost" also
-// matches the any-address, so it does not keep a listener off other interfaces.
-// Trustd permits the certificate trust service, which fetches revocation data
-// for the workload outside the proxy.
+// them. LocalBinding permits listening on every local address and port, and
+// connecting to every loopback port, with or without ProxyPort. It does not
+// keep a listener off other interfaces. Trustd permits the certificate trust
+// service, which fetches revocation data for the workload outside the proxy.
 //
-// DenialTag is appended to the system log line of each default denial, so one
+// DenialTag is appended to the system log line of each denial, so one
 // sandbox's denials can be told apart. It takes letters, digits, '.', '_' and '-'.
 //
 // A profile does not revoke already-open descriptors. The launcher must close
@@ -130,12 +130,7 @@ func (p Policy) Profile() (string, error) {
 	}
 
 	var b strings.Builder
-	b.WriteString("(version 1)\n")
-	if p.DenialTag == "" {
-		b.WriteString("(deny default)\n")
-	} else {
-		fmt.Fprintf(&b, "(deny default (with message %s))\n", sbplString(p.DenialTag))
-	}
+	b.WriteString("(version 1)\n(deny default)\n")
 	b.WriteString(baseProfile)
 	var readableParents []string
 	for _, name := range p.ReadOnly {
@@ -165,7 +160,7 @@ func (p Policy) Profile() (string, error) {
 		if p.ProxyPort != 0 {
 			// Not ::1: another process can hold the same port there. A client on
 			// a dual-stack socket reaches 127.0.0.1 as ::ffff:127.0.0.1, which
-			// "localhost" does not match, so a JVM needs java.net.preferIPv4Stack.
+			// "localhost" does not match, so the launcher makes a JVM use IPv4.
 			remote := fmt.Sprintf("localhost:%d", p.ProxyPort)
 			fmt.Fprintf(&b, "(allow network-outbound (require-all (socket-domain AF_INET) (remote tcp %s)))\n", sbplString(remote))
 		} else {
@@ -175,7 +170,14 @@ func (p Policy) Profile() (string, error) {
 		}
 	}
 	if p.LocalBinding {
-		b.WriteString("(allow network-bind network-inbound (local ip \"localhost:*\"))\n")
+		// A dual-stack socket that binds 127.0.0.1 has the local address
+		// ::ffff:127.0.0.1. "localhost" does not match it, and Seatbelt takes
+		// no host other than "localhost" and "*". Bind and inbound are local
+		// operations, so the wildcard adds no destination. The outbound rule
+		// must filter on the remote address: a local filter there matches every
+		// connection.
+		b.WriteString("(allow network-bind (local ip \"*:*\"))\n")
+		b.WriteString("(allow network-inbound (local ip \"*:*\"))\n")
 		b.WriteString("(allow network-outbound (remote ip \"localhost:*\"))\n")
 	}
 	if p.Trustd {
@@ -217,7 +219,25 @@ func (p Policy) Profile() (string, error) {
 		fmt.Fprintf(&b, "(deny %s (regex #\"(^|/)[.][dD][eE][vV][sS][aA][nN][dD][bB][oO][xX][.][tT][oO][mM][lL](/|$)\"))\n", operations)
 	}
 	b.WriteString(finalDenials)
-	return b.String(), nil
+	return tagDenials(b.String(), p.DenialTag), nil
+}
+
+// tagDenials adds tag to the log line of each denial. Without it, the log
+// predicate in the documentation finds the default denials only, and not a
+// path that a rule hides. Each deny rule is one line, which is what lets this
+// find the end of the rule.
+func tagDenials(profile, tag string) string {
+	if tag == "" {
+		return profile
+	}
+	note := " (with message " + sbplString(tag) + "))\n"
+	lines := strings.SplitAfter(profile, "\n")
+	for i, line := range lines {
+		if strings.HasPrefix(line, "(deny ") {
+			lines[i] = strings.TrimSuffix(line, ")\n") + note
+		}
+	}
+	return strings.Join(lines, "")
 }
 
 // These stay last. For one operation the last matching rule decides, and each
@@ -287,7 +307,8 @@ func ancestorRules(b *strings.Builder, action, operations string, roots []string
 // No home, temporary directory, volume, keychain, or broad /private/var access
 // belongs in this baseline, and one Mach service only: the user and group
 // lookup. Runtime/tool files outside these system roots must be supplied
-// explicitly by the caller.
+// explicitly by the caller. The sysctl list has no kern.proc name: those give
+// the process table of the host.
 const baseProfile = `(allow process-exec)
 (allow process-fork)
 (allow signal (target same-sandbox))
@@ -303,30 +324,57 @@ const baseProfile = `(allow process-exec)
 (allow ipc-posix-sem)
 (allow sysctl-read
   (sysctl-name "hw.activecpu")
+  (sysctl-name "hw.busfrequency_compat")
   (sysctl-name "hw.byteorder")
+  (sysctl-name "hw.cacheconfig")
   (sysctl-name "hw.cachelinesize")
+  (sysctl-name "hw.cachelinesize_compat")
   (sysctl-name "hw.cpufamily")
+  (sysctl-name "hw.cpufrequency")
+  (sysctl-name "hw.cpufrequency_compat")
   (sysctl-name "hw.cputype")
   (sysctl-name "hw.cpusubtype")
+  (sysctl-name "hw.l1dcachesize_compat")
+  (sysctl-name "hw.l1icachesize_compat")
+  (sysctl-name "hw.l2cachesize_compat")
+  (sysctl-name "hw.l3cachesize_compat")
   (sysctl-name "hw.logicalcpu")
   (sysctl-name "hw.logicalcpu_max")
   (sysctl-name "hw.machine")
   (sysctl-name "hw.memsize")
   (sysctl-name "hw.ncpu")
+  (sysctl-name "hw.nperflevels")
+  (sysctl-name "hw.packages")
   (sysctl-name "hw.pagesize")
   ; libc getpagesize/sysconf uses numeric HW_PAGESIZE, named pagesize_compat.
   (sysctl-name "hw.pagesize_compat")
   (sysctl-name "hw.physicalcpu")
   (sysctl-name "hw.physicalcpu_max")
-  (sysctl-name-prefix "hw.optional.arm.")
-  (sysctl-name-prefix "hw.optional.armv8_")
+  (sysctl-name "hw.tbfrequency_compat")
+  (sysctl-name "hw.vectorunit")
+  ; hw.optional.arm64 and the CPU feature flags.
+  (sysctl-name-prefix "hw.optional.arm")
+  ; Core counts and cache sizes for each core type of Apple silicon.
+  (sysctl-name-prefix "hw.perflevel")
   (sysctl-name "kern.argmax")
+  ; gethostname.
+  (sysctl-name "kern.hostname")
+  (sysctl-name "kern.maxproc")
+  (sysctl-name "kern.osproductversion")
   (sysctl-name "kern.osrelease")
   (sysctl-name "kern.ostype")
+  (sysctl-name "kern.osvariant_status")
   (sysctl-name "kern.osversion")
+  (sysctl-name "kern.secure_kernel")
   (sysctl-name "kern.version")
   (sysctl-name "kern.maxfilesperproc")
-  (sysctl-name "kern.usrstack64"))
+  (sysctl-name "kern.usrstack64")
+  (sysctl-name "machdep.cpu.brand_string")
+  ; getifaddrs reads the interface list here.
+  (sysctl-name-prefix "net.routetable.")
+  (sysctl-name "sysctl.proc_cputype")
+  ; getloadavg.
+  (sysctl-name "vm.loadavg"))
 ; dyld/libignition needs root-directory reads during startup, not recursive access.
 (allow file-read* (literal "/"))
 ; System sh and developer-tool launchers consult these host-owned selectors.

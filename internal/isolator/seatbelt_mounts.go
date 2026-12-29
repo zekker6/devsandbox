@@ -36,9 +36,18 @@ func (p *nativePlan) applyMountRules(cfg *sandbox.Config) error {
 		}
 	}
 	writable := []string{cfg.ProjectDir, cfg.SandboxHome}
-	for _, path := range slices.Sorted(maps.Keys(matched)) {
-		rule := matched[path]
-		resolved, err := filepath.EvalSymlinks(path)
+	for _, typed := range slices.Sorted(maps.Keys(matched)) {
+		rule := matched[typed]
+		// The pattern has the user's letter case. The policy and the symlink
+		// check below need the spelling that the volume stores.
+		path, err := nativeSpelling(typed)
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("seatbelt mount rule %q: %w", rule.Pattern, err)
+		}
+		resolved, err := nativeRealPath(path)
 		if errors.Is(err, fs.ErrNotExist) {
 			continue
 		}

@@ -155,7 +155,8 @@ func TestProfileNetwork(t *testing.T) {
 		anyIP    = `(allow network-outbound (remote ip "*:*"))`
 		lookups  = `(allow network-outbound (literal "/private/var/run/mDNSResponder") (literal "/var/run/mDNSResponder"))`
 		unix     = `(allow system-socket (socket-domain AF_UNIX))`
-		bind     = `(allow network-bind network-inbound (local ip "localhost:*"))`
+		bind     = `(allow network-bind (local ip "*:*"))`
+		inbound  = `(allow network-inbound (local ip "*:*"))`
 		loopback = `(allow network-outbound (remote ip "localhost:*"))`
 	)
 	proxy := func(port string) string {
@@ -172,8 +173,10 @@ func TestProfileNetwork(t *testing.T) {
 		{"proxy", Policy{Network: true, ProxyPort: 8080}, []string{proxy("8080")}},
 		{"lowest", Policy{Network: true, ProxyPort: 1}, []string{proxy("1")}},
 		{"highest", Policy{Network: true, ProxyPort: 65535}, []string{proxy("65535")}},
-		{"local binding", Policy{Network: true, LocalBinding: true}, []string{unix, anyIP, lookups, bind, loopback}},
-		{"proxy local binding", Policy{Network: true, ProxyPort: 8080, LocalBinding: true}, []string{proxy("8080"), bind, loopback}},
+		{"local binding", Policy{Network: true, LocalBinding: true}, []string{unix, anyIP, lookups, bind, inbound, loopback}},
+		// The proxy stays the only destination outside loopback: no rule here
+		// has a remote address other than localhost.
+		{"proxy local binding", Policy{Network: true, ProxyPort: 8080, LocalBinding: true}, []string{proxy("8080"), bind, inbound, loopback}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			profile := mustProfile(t, tc.p)
@@ -229,9 +232,37 @@ func TestProfileHardeningDenials(t *testing.T) {
 }
 
 func TestProfileDenialTag(t *testing.T) {
-	profile := mustProfile(t, Policy{DenialTag: "devsandbox-app-1a2b3c4d-seatbelt"})
-	if !strings.HasPrefix(profile, "(version 1)\n(deny default (with message \"devsandbox-app-1a2b3c4d-seatbelt\"))\n") {
+	const tag = ` (with message "devsandbox-app-1a2b3c4d-seatbelt"))`
+	policy := Policy{
+		ReadOnly: []string{"/host/tool"}, Writable: []string{"/work"}, DenyRead: []string{"/work/secret"},
+		DenyWrite: []string{"/work/locked"}, UnixSocketRoots: []string{"/sandbox/home/.tmp"},
+		HideEnvFiles: true, ConfigHidden: true,
+	}
+	untagged := mustProfile(t, policy)
+	policy.DenialTag = "devsandbox-app-1a2b3c4d-seatbelt"
+	profile := mustProfile(t, policy)
+	if !strings.HasPrefix(profile, "(version 1)\n(deny default"+tag+"\n") {
 		t.Fatalf("default denial is not tagged: %q", profile[:80])
+	}
+	// A denial without the tag is one that the documented log predicate does
+	// not show: a hidden path, a protected file, a refused terminal call.
+	denials := strings.Count(profile, "\n(deny ")
+	if denials < 12 || strings.Count(profile, tag+"\n") != denials {
+		t.Fatalf("%d of %d deny rules have the tag", strings.Count(profile, tag+"\n"), denials)
+	}
+	for _, rule := range []string{
+		`(deny process-info-pidinfo` + tag,
+		`(deny file-read* file-read-metadata file-write* (subpath "/work/secret")` + tag,
+		`(deny file-write-unlink (literal "/work")` + tag,
+		`(deny file-ioctl (ioctl-command 2147578994)` + tag,
+	} {
+		if !strings.Contains(profile, rule+"\n") {
+			t.Errorf("missing tagged rule: %s", rule)
+		}
+	}
+	// The tag changes the log line only.
+	if strings.ReplaceAll(profile, tag, ")") != untagged {
+		t.Fatal("the tag changed a rule")
 	}
 	for _, tag := range []string{`a"b`, "a b", "a)b", "a\nb", "é"} {
 		if profile, err := (Policy{DenialTag: tag}).Profile(); err == nil || profile != "" {
@@ -256,6 +287,33 @@ func TestProfileBaselineRuntime(t *testing.T) {
 	}
 	if strings.Count(profile, "mach-lookup") != 1 {
 		t.Fatal("the baseline must grant the user lookup service and no other Mach service")
+	}
+}
+
+// gethostname, getifaddrs and getloadavg fail without these names, and
+// hw.optional.arm64 is how a program finds its architecture.
+func TestProfileBaselineHostQueries(t *testing.T) {
+	profile := mustProfile(t, Policy{})
+	for _, rule := range []string{
+		`(sysctl-name "kern.hostname")`,
+		`(sysctl-name "kern.osproductversion")`,
+		`(sysctl-name "machdep.cpu.brand_string")`,
+		`(sysctl-name "vm.loadavg")`,
+		`(sysctl-name "hw.nperflevels")`,
+		`(sysctl-name-prefix "hw.perflevel")`,
+		`(sysctl-name-prefix "hw.optional.arm")`,
+		`(sysctl-name-prefix "net.routetable.")`,
+	} {
+		if !strings.Contains(profile, "  "+rule) {
+			t.Errorf("missing sysctl grant: %s", rule)
+		}
+	}
+	// kern.proc gives the process table of the host, and kern.bootargs its
+	// boot configuration.
+	for _, forbidden := range []string{`"kern.proc`, `"kern.bootargs`, `(sysctl-name-prefix "kern.`, `(sysctl-name-prefix "hw.")`} {
+		if strings.Contains(profile, forbidden) {
+			t.Errorf("unexpected sysctl grant: %s", forbidden)
+		}
 	}
 }
 

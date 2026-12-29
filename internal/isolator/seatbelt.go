@@ -225,10 +225,12 @@ type nativePlan struct {
 
 func prepareNative(run *RunConfig) (_ *nativePlan, retErr error) {
 	cfg := run.SandboxCfg
+	defer nativeListings.Clear()
 	// Resolve before granting access. /var and /tmp are aliases on macOS; an
 	// allow must name the inode's path, not silently cover an unrelated alias.
+	// $PWD and $HOME can also have another letter case than the volume stores.
 	for _, field := range []*string{&cfg.ProjectDir, &cfg.HomeDir, &cfg.SandboxRoot, &cfg.SandboxHome} {
-		resolved, err := filepath.EvalSymlinks(*field)
+		resolved, err := nativeRealPath(*field)
 		if err != nil {
 			return nil, fmt.Errorf("seatbelt resolve %s: %w", *field, err)
 		}
@@ -285,7 +287,11 @@ func prepareNative(run *RunConfig) (_ *nativePlan, retErr error) {
 		p.policy.ProxyPort = run.ProxyPort
 		vars := proxyenv.Vars(proxyenv.URL("127.0.0.1", run.ProxyPort, run.ProxyAuthToken), cfg.ProxyExtraEnv)
 		if run.ProxyCAPath != "" {
-			p.policy.ReadOnly = append(p.policy.ReadOnly, run.ProxyCAPath)
+			ca, err := nativeRealPath(run.ProxyCAPath)
+			if err != nil {
+				return nil, fmt.Errorf("seatbelt proxy CA certificate: %w", err)
+			}
+			p.policy.ReadOnly = append(p.policy.ReadOnly, ca)
 			vars = append(vars, proxyenv.CAVars(run.ProxyCAPath, cfg.ProxyExtraCAEnv)...)
 		}
 		// Applied after tools and user environment, below.
@@ -319,7 +325,7 @@ func prepareNative(run *RunConfig) (_ *nativePlan, retErr error) {
 		}
 	}
 	for _, dir := range []string{".tmp", ".runtime"} {
-		path, err := filepath.EvalSymlinks(filepath.Join(cfg.SandboxHome, dir))
+		path, err := nativeRealPath(filepath.Join(cfg.SandboxHome, dir))
 		if err != nil || !nativeWithin(cfg.SandboxHome, path) {
 			return nil, fmt.Errorf("seatbelt private socket directory %s is not confined: %v", dir, err)
 		}
@@ -333,7 +339,23 @@ func prepareNative(run *RunConfig) (_ *nativePlan, retErr error) {
 	for name, value := range cfg.EnvVars {
 		p.env[name] = value
 	}
+	if p.policy.ProxyPort != 0 || p.policy.LocalBinding {
+		p.env["JAVA_TOOL_OPTIONS"] = nativeJavaToolOptions(p.env["JAVA_TOOL_OPTIONS"])
+	}
 	return p, nil
+}
+
+// nativeJavaIPv4 makes a JVM open IPv4 sockets. Its default is a dual-stack
+// socket, which reaches 127.0.0.1 as ::ffff:127.0.0.1, and the "localhost" of
+// the proxy and loopback rules does not match that address.
+const nativeJavaIPv4 = "-Djava.net.preferIPv4Stack=true"
+
+// nativeJavaToolOptions adds the flag after the value the user passed in.
+func nativeJavaToolOptions(current string) string {
+	if strings.Contains(current, nativeJavaIPv4) {
+		return current
+	}
+	return strings.TrimSpace(current + " " + nativeJavaIPv4)
 }
 
 func nativeBaseEnv(cfg *sandbox.Config) map[string]string {

@@ -81,6 +81,31 @@ func TestNativeMountRules(t *testing.T) {
 	}
 }
 
+// A rule written in another letter case than the volume stores must still
+// hide its path. This runs on a case-insensitive volume only.
+func TestNativeMountRulesStoredSpelling(t *testing.T) {
+	cfg := nativeResolvedConfig(t)
+	secret := filepath.Join(cfg.HomeDir, "Private", "Key")
+	nativeWrite(t, secret, "key")
+	typed := filepath.Join(cfg.HomeDir, "private", "KEY")
+	if _, err := os.Lstat(typed); err != nil {
+		t.Skipf("this volume is case-sensitive: %v", err)
+	}
+	for mode, paths := range map[string]func(*nativePlan) []string{
+		"hidden":   func(p *nativePlan) []string { return p.policy.DenyRead },
+		"readonly": func(p *nativePlan) []string { return p.policy.ReadOnly },
+	} {
+		cfg.MountsConfig = mounts.NewEngine(config.MountsConfig{Rules: []config.MountRule{{Pattern: typed, Mode: mode}}}, cfg.HomeDir)
+		p := &nativePlan{}
+		if err := p.applyMountRules(cfg); err != nil {
+			t.Fatal(err)
+		}
+		if got := paths(p); !slices.Equal(got, []string{secret}) {
+			t.Errorf("%s rule for %s names %q, want %q", mode, typed, got, secret)
+		}
+	}
+}
+
 func TestNativeMountRulesKeepSandboxState(t *testing.T) {
 	for _, mode := range []string{"readonly", "hidden"} {
 		cfg := nativeResolvedConfig(t)
@@ -111,6 +136,9 @@ func TestPrepareNativeOptIns(t *testing.T) {
 	if p.policy.DenialTag != "devsandbox-app-1a2b3c4d-seatbelt" {
 		t.Fatalf("denial tag = %q", p.policy.DenialTag)
 	}
+	if value, set := p.env["JAVA_TOOL_OPTIONS"]; set {
+		t.Fatalf("JAVA_TOOL_OPTIONS = %q without a loopback rule", value)
+	}
 	enabled := true
 	app := &config.Config{}
 	app.Sandbox.Seatbelt.AllowLocalBinding = &enabled
@@ -121,6 +149,21 @@ func TestPrepareNativeOptIns(t *testing.T) {
 	}
 	if !p.policy.LocalBinding || !p.policy.Trustd {
 		t.Fatalf("opt-ins did not reach the policy: %+v", p.policy)
+	}
+	// A JVM cannot reach a loopback port through its default dual-stack socket.
+	if got := p.env["JAVA_TOOL_OPTIONS"]; got != nativeJavaIPv4 {
+		t.Fatalf("JAVA_TOOL_OPTIONS = %q, want %q", got, nativeJavaIPv4)
+	}
+	cfg.EnvVars = map[string]string{"JAVA_TOOL_OPTIONS": "-Xmx1g"}
+	p, err = prepareNative(&RunConfig{SandboxCfg: cfg, AppCfg: app})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := p.env["JAVA_TOOL_OPTIONS"], "-Xmx1g "+nativeJavaIPv4; got != want {
+		t.Fatalf("JAVA_TOOL_OPTIONS = %q, want %q", got, want)
+	}
+	if got := nativeJavaToolOptions("-Xmx1g " + nativeJavaIPv4); got != "-Xmx1g "+nativeJavaIPv4 {
+		t.Fatalf("the flag was added twice: %q", got)
 	}
 }
 

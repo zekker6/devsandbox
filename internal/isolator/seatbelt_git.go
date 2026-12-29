@@ -154,7 +154,7 @@ func resolveNativeGit(marker string, cfg *sandbox.Config) (nativeGitRepo, error)
 	// Only the standard registered layout is supported, not arbitrary gitdir
 	// indirection. Resolve ancestors of the main checkout (e.g. /var on macOS),
 	// but reject links at .git or between it and the worktree metadata.
-	parent, err := filepath.EvalSymlinks(filepath.Dir(common))
+	parent, err := nativeRealPath(filepath.Dir(common))
 	if err != nil {
 		return repo, err
 	}
@@ -162,11 +162,11 @@ func resolveNativeGit(marker string, cfg *sandbox.Config) (nativeGitRepo, error)
 	if filepath.Base(common) != ".git" {
 		return repo, errors.New("linked worktree common directory must be a main checkout's .git")
 	}
-	resolved, err := filepath.EvalSymlinks(common)
+	resolved, err := nativeRealPath(common)
 	if err != nil || resolved != common {
 		return repo, errors.New("linked worktree common metadata is unresolved or symlinked")
 	}
-	privateParent, err := filepath.EvalSymlinks(filepath.Dir(private))
+	privateParent, err := nativeRealPath(filepath.Dir(private))
 	if err != nil {
 		return repo, err
 	}
@@ -187,7 +187,7 @@ func resolveNativeGit(marker string, cfg *sandbox.Config) (nativeGitRepo, error)
 		}
 	}
 	if repo.checkout == cfg.ProjectDir && cfg.GitRepoRoot != "" {
-		main, err := filepath.EvalSymlinks(cfg.GitRepoRoot)
+		main, err := nativeRealPath(cfg.GitRepoRoot)
 		if err != nil || common != filepath.Join(main, ".git") {
 			return repo, errors.New("linked worktree common metadata differs from the host-discovered repository")
 		}
@@ -200,7 +200,7 @@ func resolveNativeGit(marker string, cfg *sandbox.Config) (nativeGitRepo, error)
 	if err != nil {
 		return repo, err
 	}
-	backlink, err = filepath.EvalSymlinks(backlink)
+	backlink, err = nativeRealPath(backlink)
 	if err != nil || backlink != marker {
 		return repo, errors.New("linked worktree registration backlink does not match checkout .git")
 	}
@@ -394,7 +394,7 @@ func nativeGitHelpers(stage *os.Root, program string) (string, error) {
 	if !filepath.IsAbs(path) {
 		return "", errors.New("git helper directory is not absolute")
 	}
-	path, err = filepath.EvalSymlinks(path)
+	path, err = nativeRealPath(path)
 	if err != nil {
 		return "", err
 	}

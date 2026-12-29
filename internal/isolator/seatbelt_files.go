@@ -39,7 +39,7 @@ func (p *nativePlan) applyBindings(home *os.Root, cfg *sandbox.Config, bindings 
 		if len(b.OverlaySources) != 0 {
 			return fmt.Errorf("seatbelt cannot merge overlay layers for %s", b.Source)
 		}
-		source, err := filepath.EvalSymlinks(b.Source)
+		source, err := nativeRealPath(b.Source)
 		if err != nil {
 			return err
 		}
@@ -337,7 +337,7 @@ func (p *nativePlan) protectProjectFiles(project string) error {
 		if !env && !config {
 			return nil
 		}
-		resolved, err := filepath.EvalSymlinks(name)
+		resolved, err := nativeRealPath(name)
 		if err != nil {
 			return fmt.Errorf("seatbelt resolve protected project path: %w", err)
 		}

@@ -373,8 +373,8 @@ func (d DockerConfig) IsKeepContainerEnabled() bool {
 // SeatbeltConfig contains settings for the native macOS backend. Each one
 // widens the Seatbelt policy, so each is off unless it is set.
 type SeatbeltConfig struct {
-	// AllowLocalBinding lets the workload listen on loopback ports and connect
-	// to every loopback port, in proxy mode too.
+	// AllowLocalBinding lets the workload listen on IP ports, on every local
+	// address, and connect to every loopback port, in proxy mode too.
 	AllowLocalBinding *bool `toml:"allow_local_binding"`
 
 	// AllowTrustd lets the workload use the macOS certificate trust service,
@@ -382,7 +382,7 @@ type SeatbeltConfig struct {
 	AllowTrustd *bool `toml:"allow_trustd"`
 }
 
-// IsLocalBindingAllowed returns whether loopback listeners are allowed (defaults to false).
+// IsLocalBindingAllowed returns whether IP listeners are allowed (defaults to false).
 func (s SeatbeltConfig) IsLocalBindingAllowed() bool {
 	return s.AllowLocalBinding != nil && *s.AllowLocalBinding
 }
@@ -1516,8 +1516,9 @@ port = 8080
 # Seatbelt-specific settings (only used when isolation = "seatbelt").
 # Each one widens the policy, so both default to false.
 # [sandbox.seatbelt]
-# Let the workload listen on loopback ports and connect to every loopback
-# port. In proxy mode this opens a path to host services around the proxy.
+# Let the workload listen on IP ports, on every local address, and connect to
+# every loopback port. In proxy mode this opens a path to host services around
+# the proxy.
 # allow_local_binding = false
 # Let the workload use the macOS certificate trust service, which Go programs
 # need to verify TLS. The service fetches revocation data outside the proxy.

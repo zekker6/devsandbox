@@ -24,6 +24,8 @@ isolation = "seatbelt"
 
 The startup policy permits both `hw.pagesize` and `hw.pagesize_compat`. macOS libc uses the latter for `getpagesize()` and `sysconf(_SC_PAGESIZE)`; denying it can make zsh exit with status 1 or Rust tools such as mise panic while allocating a guard page. These are named read-only grants, not unrestricted sysctl access.
 
+The policy also permits the named queries that `gethostname`, `getifaddrs` and `getloadavg` use, and the CPU and macOS version names. The workload can therefore read your host name, the addresses of your network interfaces and the system load. It cannot read the process list of the host.
+
 The baseline includes read-only grants for `/var/select/sh` and `/var/select/developer_dir`, including their `/private/var` spellings, plus `file-test-existence` for the developer selectors. These rules do not expose the surrounding directory tree. Apple's in-sandbox developer-selector lookup can still fail on macOS 15.7.3 even when Command Line Tools are installed.
 
 To avoid that lookup, devsandbox queries `/usr/bin/xcode-select -p` on the host before each launch and passes the selected directory as `DEVELOPER_DIR` into the sandbox. The query has a five-second timeout and a scrubbed environment, retaining only standard PATH/locale settings and the host's `DEVELOPER_DIR` override. An explicit sandbox environment setting or passthrough for `DEVELOPER_DIR` takes precedence, including an explicitly empty value. No system selection is changed, no developer tools are installed, and no additional filesystem permissions are granted. A custom toolchain outside the existing readable paths remains inaccessible.
@@ -37,6 +39,8 @@ Linux tests can compile both Darwin architectures, but cannot validate macOS enf
 System roots and selected tool sources are readable. The system roots include `/usr`, `/opt/homebrew`, `/Library/Frameworks`, `/nix/store` and `/nix/var/nix/profiles`. The root directory `/` itself is readable for macOS dyld/libignition startup; this permits listing its entries, not recursively reading their contents. Without that literal-directory grant, the preflight can abort before `/usr/bin/true` starts. The project and a private native `HOME` are writable, subject to the denials below. The rest of your host home is not generally accessible. Selected host tool sources remain accessible read-only at their original paths so absolute shebangs can find their interpreters.
 
 Ancestors of explicitly readable or writable paths permit metadata queries so tools such as Git can resolve absolute paths. For example, a project under `/Users/name/projects/repo` permits metadata queries on `/Users`, `/Users/name`, and `/Users/name/projects`. These literal grants do not permit listing those directories, reading sibling files, or writing outside the existing writable roots. Read hiding explicitly denies metadata as well as contents, including for ancestors of nested tool-source grants. This covers denied host paths, hidden `.env` paths, and hidden `.devsandbox.toml` paths. Seatbelt's operation-specific rules take precedence over operation-class rules, so a broad `file-read*` denial alone does not counter an explicit metadata grant.
+
+Seatbelt compares a path with the spelling that the volume stores, byte for byte, while the usual macOS volume opens a file under any letter case. devsandbox resolves symlinks and corrects the letter case of the project path, your home directory, tool sources and mount rule paths before it writes the policy. A project that you enter as `~/code/app` and a rule for `~/documents` thus work when the disk has `~/Code/App` and `~/Documents`. To read a stored name, devsandbox lists the parent directory. If it cannot read the name there, the launch stops with the error.
 
 The native home lives in separate sandbox state whose name ends in `-seatbelt`. It does not reuse a Docker volume or bwrap home. This is a copied home, not a mount namespace or a kernel overlay filesystem:
 
@@ -90,7 +94,7 @@ Without proxy mode, ordinary outbound IP connections and host name lookups are a
 
 With `--proxy`, the policy permits direct outbound IPv4 TCP only to the actual authenticated proxy port on localhost. IPv6 and UDP remain denied, including on that port. It does not permit every loopback port, and it does not permit host name lookups. A proxy client sends the name to the proxy, so a program that resolves a name itself fails. The proxy runs outside the sandbox and still applies its own [destination filters](../proxy.md#http-filtering). Without a restrictive filter, destinations blocked as direct connections may remain reachable through the proxy. Use `--filter-default=block` and allow rules if you need a destination allowlist.
 
-A JVM opens dual-stack sockets by default and reaches `127.0.0.1` as `::ffff:127.0.0.1`, which the proxy rule does not match. If you point a JVM at the proxy, also set `-Djava.net.preferIPv4Stack=true`.
+A JVM opens dual-stack sockets by default and reaches `127.0.0.1` as `::ffff:127.0.0.1`, which the proxy rule and the loopback rule do not match. In proxy mode and with `allow_local_binding`, devsandbox therefore adds `-Djava.net.preferIPv4Stack=true` to `JAVA_TOOL_OPTIONS`, after a value that you pass in. Each JVM then prints `Picked up JAVA_TOOL_OPTIONS` when it starts, and it cannot use IPv6.
 
 Node and OpenSSL-based clients work with the exported CA environment variables and need no more than the default policy.
 
@@ -104,19 +108,21 @@ allow_local_binding = true
 allow_trustd = true
 ```
 
-`allow_local_binding` lets the workload listen on loopback ports and connect to every loopback port. A dev server, Go's `httptest` and most test suites need it. In proxy mode the workload can then reach every service on your host's loopback interface directly. The rule names `localhost`, and Seatbelt can also match a listener on all interfaces with that name. If other machines must not reach a port that the workload opens, use the macOS firewall. A dual-stack socket that binds `127.0.0.1` is refused. Bind `::1`, or use an IPv4 socket.
+`allow_local_binding` lets the workload listen on IP ports and connect to every loopback port. A dev server, Go's `httptest` and most test suites need it. In proxy mode the workload can then reach every service on your host's loopback interface directly.
+
+The setting permits a listener on every local address, not only on loopback. Seatbelt accepts only `localhost` or `*` as the host of an address, and `localhost` does not match a dual-stack socket that binds `127.0.0.1`, which is what a JVM and many servers open. A server that binds `0.0.0.0` is thus open to other machines on your network. If they must not reach a port that the workload opens, use the macOS firewall.
 
 `allow_trustd` lets the workload ask the macOS trust service to verify certificates. Go programs such as `gh` and `terraform` verify TLS through it, and so does each client that uses the system trust store. The trust service fetches revocation data for the workload, and those requests do not go through the proxy. With MITM in proxy mode, the system verifier must also trust the proxy CA. On macOS, Go [does not read `SSL_CERT_FILE`](https://pkg.go.dev/crypto/x509#SystemCertPool).
 
 ## Finding what the policy denied
 
-A denied operation fails with `Operation not permitted` and no other detail. macOS writes each denial to the system log, and devsandbox tags the denials of the default rule with the sandbox name. Start this command in a second terminal on the host, then repeat the operation that failed:
+A denied operation fails with `Operation not permitted` and no other detail. macOS writes each denial to the system log, and devsandbox tags each one with the sandbox name. Start this command in a second terminal on the host, then repeat the operation that failed:
 
 ```sh
 log stream --style compact --predicate 'eventMessage CONTAINS "devsandbox-my-app-1a2b3c4d-seatbelt"'
 ```
 
-The tag is `devsandbox-` and the sandbox name, which is the value of `DEVSANDBOX_PROJECT` inside the sandbox. Each line names the process, the operation and its target. A path that devsandbox hides on purpose, such as an `.env` file, is logged without the tag.
+The tag is `devsandbox-` and the sandbox name, which is the value of `DEVSANDBOX_PROJECT` inside the sandbox. Each line names the process, the operation and its target. This includes a path that devsandbox hides on purpose, such as an `.env` file.
 
 ## Unsupported features and lifecycle
 

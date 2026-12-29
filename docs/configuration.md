@@ -337,7 +337,8 @@ keep_container = true
 # Seatbelt-specific settings (only used when isolation = "seatbelt")
 # Each one widens the policy, so both default to false.
 [sandbox.seatbelt]
-# Let the workload listen on loopback ports and connect to every loopback port
+# Let the workload listen on IP ports, on every local address, and connect to
+# every loopback port
 allow_local_binding = false
 # Let the workload use the macOS certificate trust service
 allow_trustd = false
@@ -353,7 +354,7 @@ Seatbelt applies `readonly` and `hidden` [mount rules](getting-started/seatbelt.
 
 Git `readonly` uses a protected command wrapper to select sanitized snapshots per invocation, including nested repositories and registered linked worktrees. Original metadata stays inaccessible and refs remain fixed at launch. Git `disabled` allows regular project `.git` writes without importing host authentication or configuration; linked worktrees require `readonly`, and `readwrite` is rejected. Native launches appear in `devsandbox sessions` but cannot be forwarded.
 
-Unix sockets are allowed only within the private `$TMPDIR` and `$XDG_RUNTIME_DIR`. IP listeners, host sockets and Mach services other than user lookup remain denied. `allow_local_binding` permits loopback listeners and connections to every loopback port, and `allow_trustd` permits the certificate trust service that Go programs need for TLS. Each one opens a path that does not go through the proxy; see [Opt-in settings](getting-started/seatbelt.md#opt-in-settings). Ordinary outbound IP works without proxy mode; `--proxy` permits direct outbound only to the actual authenticated localhost proxy port. Proxy filters still govern destinations reached through it. See [Seatbelt setup and limitations](getting-started/seatbelt.md), including macOS TLS service restrictions and validation requirements.
+Unix sockets are allowed only within the private `$TMPDIR` and `$XDG_RUNTIME_DIR`. IP listeners, host sockets and Mach services other than user lookup remain denied. `allow_local_binding` permits IP listeners on every local address and connections to every loopback port, and `allow_trustd` permits the certificate trust service that Go programs need for TLS. Each one opens a path that does not go through the proxy; see [Opt-in settings](getting-started/seatbelt.md#opt-in-settings). Ordinary outbound IP works without proxy mode; `--proxy` permits direct outbound only to the actual authenticated localhost proxy port. Proxy filters still govern destinations reached through it. See [Seatbelt setup and limitations](getting-started/seatbelt.md), including macOS TLS service restrictions and validation requirements.
 
 #### krun microVM backend (experimental)
 

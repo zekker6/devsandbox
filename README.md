@@ -496,8 +496,8 @@ The second stays quiet until a command fails on something the sandbox blocks - a
 **macOS (Seatbelt, experimental):**
 
 - Explicit-only native backend using deprecated `sandbox-exec` and unsupported SBPL policies; actual enforcement needs macOS validation
-- Native startup permits root-directory reads, read-only system-selector checks and named page-size queries, not recursive host-file access or unrestricted sysctl reads. Ancestors of permitted project and tool paths allow metadata queries, not directory listings. Hidden paths have explicit metadata denials.
-- No host sockets, host Keychain, GUI integrations or SSH-agent attachment; Unix sockets work in the private temporary and runtime directories. Loopback listeners and the certificate trust service are opt-in
+- Native startup permits root-directory reads, read-only system-selector checks and named sysctl queries such as the page size and the host name, not recursive host-file access or unrestricted sysctl reads. Ancestors of permitted project and tool paths allow metadata queries, not directory listings. Hidden paths have explicit metadata denials.
+- No host sockets, host Keychain, GUI integrations or SSH-agent attachment; Unix sockets work in the private temporary and runtime directories. IP listeners and the certificate trust service are opt-in
 - Mount rules apply in `readonly` and `hidden` mode only. No resource caps, port forwarding, `--worktree` creation or concurrent native sessions per project; existing linked worktrees support read-only Git
 - Read-only installations are shared where possible; copied writable state can still use substantial disk space and does not merge later host changes
 - Apple developer-directory selection is resolved on the host and passed into the sandbox automatically, without granting access to additional toolchain paths

@@ -102,6 +102,8 @@ func TestSeatbeltHelper(t *testing.T) {
 		}
 	case "read-descriptor":
 		err = nativeReadDescriptor()
+	case "host-queries":
+		err = nativeHostQueries()
 	case "listen-tcp", "listen-unix":
 		network := strings.TrimPrefix(args[1], "listen-")
 		var listener net.Listener
@@ -753,6 +755,43 @@ func TestEnforcementPrivateUnixSockets(t *testing.T) {
 	}
 }
 
+// The calls a workload makes to describe its host: gethostname, getifaddrs,
+// getloadavg and the CPU and release names.
+func nativeHostQueries() error {
+	if _, err := os.Hostname(); err != nil {
+		return fmt.Errorf("host name: %w", err)
+	}
+	if _, err := net.Interfaces(); err != nil {
+		return fmt.Errorf("network interfaces: %w", err)
+	}
+	for _, name := range []string{"vm.loadavg", "machdep.cpu.brand_string", "kern.osproductversion"} {
+		if _, err := unix.SysctlRaw(name); err != nil {
+			return fmt.Errorf("%s: %w", name, err)
+		}
+	}
+	return nil
+}
+
+func TestEnforcementHostQueries(t *testing.T) {
+	profile, exe := nativeProfile(t, Policy{})
+	nativeOperation(t, profile, exe, true, "host-queries", "-")
+}
+
+// Each kind of deny rule has to compile with the log tag on it.
+func TestCheckTaggedDenials(t *testing.T) {
+	root := nativeRoot(t)
+	profile := mustProfile(t, Policy{
+		Writable: []string{filepath.Join(root, "work")}, ReadOnly: []string{filepath.Join(root, "tool")},
+		DenyRead: []string{filepath.Join(root, "work", "secret")}, DenyWrite: []string{filepath.Join(root, "work", "locked")},
+		HideEnvFiles: true, ConfigHidden: true, DenialTag: "devsandbox-test-seatbelt",
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := Check(ctx, profile); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestEnforcementLocalBinding(t *testing.T) {
 	proxy := nativeListener(t, "tcp4", "127.0.0.1:0")
 	other := nativeListener(t, "tcp4", "127.0.0.1:0")
@@ -777,6 +816,11 @@ func TestEnforcementLocalBinding(t *testing.T) {
 			nativeOperation(t, profile, exe, true, "dial-tcp", proxy.Addr().String())
 			for _, address := range []string{"127.0.0.1:0", "[::1]:0"} {
 				nativeOperation(t, profile, exe, tc.allowed, "roundtrip-tcp", address)
+			}
+			// The bind rule has no address: Seatbelt cannot name the address
+			// that a dual-stack socket gives 127.0.0.1.
+			for _, address := range []string{"0.0.0.0:0", "[::]:0"} {
+				nativeOperation(t, profile, exe, tc.allowed, "listen-tcp", address)
 			}
 			// The opt-in opens every loopback port, not only the workload's own.
 			nativeOperation(t, profile, exe, tc.allowed, "dial-tcp", other.Addr().String())
