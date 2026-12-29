@@ -3,6 +3,7 @@ package seatbelt
 import (
 	"context"
 	"reflect"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -45,6 +46,27 @@ func TestProfileQuotesPaths(t *testing.T) {
 	}
 	if strings.Contains(profile, `\x`) || strings.Contains(profile, `\u00`) {
 		t.Fatal("profile used Go rather than Scheme string escapes")
+	}
+}
+
+func TestProfileReadsEachXcode(t *testing.T) {
+	const pattern = `^/Applications/Xcode[^/]*[.]app(/|$)`
+	if !strings.Contains(mustProfile(t, Policy{}), `(regex #"`+pattern+`")`) {
+		t.Fatal("the baseline does not grant the Xcode applications")
+	}
+	xcode := regexp.MustCompile(pattern)
+	for name, want := range map[string]bool{
+		"/Applications/Xcode.app/Contents/Developer":      true,
+		"/Applications/Xcode_26.6.app/Contents/Developer": true,
+		"/Applications/Xcode-beta.app":                    true,
+		"/Applications/Xcode.application":                 false,
+		"/Applications/Xcode/Other.app":                   false,
+		"/Applications/Other.app/Xcode.app":               false,
+		"/Users/me/Applications/Xcode.app":                false,
+	} {
+		if got := xcode.MatchString(name); got != want {
+			t.Errorf("match %s = %v, want %v", name, got, want)
+		}
 	}
 }
 

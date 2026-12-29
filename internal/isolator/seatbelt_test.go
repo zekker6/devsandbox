@@ -19,7 +19,11 @@ import (
 
 func nativeTestConfig(t *testing.T) *sandbox.Config {
 	t.Helper()
-	base := t.TempDir()
+	// A launch resolves these paths first, and the macOS temp dir is a symlink.
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
 	cfg := &sandbox.Config{
 		HomeDir: filepath.Join(base, "host"), ProjectDir: filepath.Join(base, "project"),
 		SandboxRoot: filepath.Join(base, "state"), SandboxHome: filepath.Join(base, "state/home"),

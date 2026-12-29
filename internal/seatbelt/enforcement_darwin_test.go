@@ -865,9 +865,20 @@ func TestEnforcementTerminalInput(t *testing.T) {
 	}
 	output, err := nativeCommand(t, open, exe, "-test.run=^TestSeatbeltHelper$", "--", "inject-input", "/dev/ptmx")
 	var exit *exec.ExitError
-	if !errors.As(err, &exit) || exit.ExitCode() != 24 {
-		t.Fatalf("without the rule the request did not reach the terminal driver: %v; %s", err, output)
+	if errors.As(err, &exit) && exit.ExitCode() == 24 {
+		return
 	}
+	// macOS 26 answers EPERM here. If it does so with no sandbox at all, the
+	// denial above cannot be credited to the policy on this host.
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	bare := exec.CommandContext(ctx, exe, "-test.run=^TestSeatbeltHelper$", "--", "inject-input", "/dev/ptmx")
+	bare.Env = []string{"DEVSANDBOX_SEATBELT_TEST_HELPER=1"}
+	bareOutput, bareErr := bare.CombinedOutput()
+	if errors.As(bareErr, &exit) && exit.ExitCode() == permissionDeniedExit {
+		t.Skip("this macOS refuses terminal input without a sandbox too")
+	}
+	t.Fatalf("without the rule the request did not reach the terminal driver: %v; %s; without a sandbox: %v; %s", err, output, bareErr, bareOutput)
 }
 
 func TestEnforcementReadOnlyDescriptorFcntl(t *testing.T) {
